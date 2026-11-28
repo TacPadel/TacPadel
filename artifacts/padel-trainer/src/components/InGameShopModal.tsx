@@ -1,9 +1,9 @@
-import React, { Suspense, useState, useEffect, useMemo } from "react";
+import React, { Suspense, useState, useEffect, useMemo, useCallback } from "react";
 import { createPortal } from "react-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import { Capacitor } from "@capacitor/core";
 import { Canvas } from "@react-three/fiber";
-import { OrbitControls } from "@react-three/drei";
+import { OrbitControls, useGLTF } from "@react-three/drei";
 import { supabase } from "../lib/supabase";
 import {
   SHOP_PARTNERS,
@@ -13,6 +13,8 @@ import {
   ItemProgressMap,
   normalizeShotId,
   resolvePartnerItem,
+  getEquippedSkinId,
+  resolveSkinAsset,
   isLoadoutLockedByActiveMatch,
   getSavedItemProgress,
   getUpgradedItemDetails,
@@ -24,8 +26,10 @@ import { useTranslation, formatPartnerPerk } from "../lib/i18n";
 import RacketPreview3D from "./RacketPreview3D";
 import { preloadAllShopRackets, preloadEquippedRacket } from "./RacketMesh";
 import AnimatedPadelPlayer, {
+  mapShotTypeToPlayerAction,
   preloadAllAnimatedPartners,
   preloadAnimatedPartner,
+  type PlayerAction,
 } from "./AnimatedPadelPlayer";
 
 interface InGameShopModalProps {
@@ -35,7 +39,7 @@ interface InGameShopModalProps {
   onLoadoutChanged: () => void;
 }
 
-class PartnerPreviewErrorBoundary extends React.Component<
+class ShopPreviewErrorBoundary extends React.Component<
   { children: React.ReactNode },
   { hasError: boolean }
 > {
@@ -84,6 +88,9 @@ export default function InGameShopModal({
 
   const [activeCategory, setActiveCategory] = useState<"partner" | "racket" | "shot">("partner");
   const [partnerPreviewAction, setPartnerPreviewAction] = useState<"idle" | "walk">("idle");
+  const [shotPreviewAction, setShotPreviewAction] = useState<PlayerAction>("idle");
+  const [shotPreviewTrigger, setShotPreviewTrigger] = useState<number>(0);
+  const [equippedSkinId, setEquippedSkinId] = useState<string>(() => getEquippedSkinId());
 
   const [tacPoints, setTacPoints] = useState<number>(() => {
     const saved = localStorage.getItem("tacpadel_tac_points");
@@ -126,6 +133,21 @@ export default function InGameShopModal({
 
   const isMatchLocked = isOpen && isLoadoutLockedByActiveMatch(userId);
 
+  const equippedSkinAsset = useMemo(
+    () => resolveSkinAsset(equippedSkinId),
+    [equippedSkinId]
+  );
+
+  const triggerShotPreview = useCallback((shotIdOrItem: string | ShopItem) => {
+    const resolved =
+      typeof shotIdOrItem === "string"
+        ? SHOP_SHOTS.find((s) => s.id === normalizeShotId(shotIdOrItem)) || SHOP_SHOTS[0]
+        : shotIdOrItem;
+    const mappedAction = mapShotTypeToPlayerAction(resolved.shotType || "FOREHAND");
+    setShotPreviewAction(mappedAction);
+    setShotPreviewTrigger((k) => k + 1);
+  }, []);
+
   // 3D-GLBs erst vorladen, wenn der jeweilige Tab im Shop geöffnet ist
   useEffect(() => {
     if (!isOpen) return;
@@ -133,12 +155,16 @@ export default function InGameShopModal({
       preloadAllAnimatedPartners();
     } else if (activeCategory === "racket") {
       preloadAllShopRackets();
+    } else if (activeCategory === "shot") {
+      useGLTF.preload(equippedSkinAsset.url, false, false);
+      triggerShotPreview(previewShot);
     }
-  }, [isOpen, activeCategory]);
+  }, [isOpen, activeCategory, equippedSkinAsset.url]);
 
   useEffect(() => {
     if (!isOpen) {
       setPartnerPreviewAction("idle");
+      setShotPreviewAction("idle");
       return;
     }
 
@@ -157,6 +183,7 @@ export default function InGameShopModal({
       }
     } catch {}
 
+    setEquippedSkinId(getEquippedSkinId());
     setEquippedPartner(localPartner);
     setEquippedRacket(localRacket);
     setEquippedShot(localShot);
@@ -236,6 +263,18 @@ export default function InGameShopModal({
     [previewRacketItem, itemProgressMap]
   );
 
+  const previewShotItem = useMemo(
+    () => SHOP_SHOTS.find((s) => s.id === previewShot) || SHOP_SHOTS[0],
+    [previewShot]
+  );
+
+  const previewShotDetails = useMemo(
+    () => getUpgradedItemDetails(previewShotItem, itemProgressMap),
+    [previewShotItem, itemProgressMap]
+  );
+
+  const isPlayingShotPreview = shotPreviewAction !== "idle";
+
   const isPreviewMode =
     previewPartner !== equippedPartner ||
     previewRacket !== equippedRacket ||
@@ -271,6 +310,11 @@ export default function InGameShopModal({
 
     setTacPoints(res.newTacPoints);
     setItemProgressMap({ ...res.updatedProgressMap });
+
+    if (SHOP_SHOTS.some((s) => s.id === item.id)) {
+      setPreviewShot(item.id);
+      triggerShotPreview(item);
+    }
 
     if (userId) {
       await supabase.from("user_stats").update({ tac_points: res.newTacPoints }).eq("id", userId);
@@ -321,6 +365,7 @@ export default function InGameShopModal({
       } else {
         setEquippedShot(item.id);
         setPreviewShot(item.id);
+        triggerShotPreview(item);
         localStorage.setItem("tacpadel_power_shot", item.id);
         if (userId) await supabase.from("user_stats").update({ equipped_shot: item.id }).eq("id", userId);
       }
@@ -386,8 +431,12 @@ export default function InGameShopModal({
       } else {
         setEquippedShot(item.id);
         setPreviewShot(item.id);
+        triggerShotPreview(item);
         localStorage.setItem("tacpadel_power_shot", item.id);
       }
+    } else if (category === "shot") {
+      setPreviewShot(item.id);
+      triggerShotPreview(item);
     }
 
     onLoadoutChanged();
@@ -419,7 +468,10 @@ export default function InGameShopModal({
   const handleSelectPreview = (id: string) => {
     if (activeCategory === "partner") setPreviewPartner(id);
     else if (activeCategory === "racket") setPreviewRacket(id);
-    else setPreviewShot(id);
+    else {
+      setPreviewShot(id);
+      triggerShotPreview(id);
+    }
   };
 
   if (typeof document === "undefined") return null;
@@ -589,7 +641,7 @@ export default function InGameShopModal({
             {activeCategory === "partner" && (
               <div className="relative shrink-0 border-b border-slate-800/90 bg-[radial-gradient(ellipse_at_center,_rgba(16,185,129,0.2)_0%,_rgba(3,6,17,0.96)_72%)]">
                 <div className="w-full h-40 sm:h-48">
-                  <PartnerPreviewErrorBoundary key={previewPartner}>
+                  <ShopPreviewErrorBoundary key={previewPartner}>
                     <Canvas
                       dpr={[1, 2]}
                       camera={{ position: [0, 0.15, 3.05], fov: 36 }}
@@ -618,7 +670,7 @@ export default function InGameShopModal({
                         target={[0, 0.02, 0]}
                       />
                     </Canvas>
-                  </PartnerPreviewErrorBoundary>
+                  </ShopPreviewErrorBoundary>
                 </div>
 
                 {/* Info-Overlay oben links */}
@@ -684,6 +736,88 @@ export default function InGameShopModal({
                 {/* Status / 3D-Hinweis unten rechts */}
                 <div className="pointer-events-none absolute bottom-2 right-3 flex items-center gap-1.5">
                   {previewRacket === equippedRacket ? (
+                    <span className="text-[8px] font-black uppercase tracking-wider text-emerald-300 bg-emerald-950/75 border border-emerald-500/40 px-2 py-0.5 rounded-md">
+                      ✓ {t("prof_equipped")}
+                    </span>
+                  ) : (
+                    <span className="text-[8px] font-black uppercase tracking-wider text-amber-300 bg-amber-950/75 border border-amber-500/40 px-2 py-0.5 rounded-md">
+                      {t("prof_preview")}
+                    </span>
+                  )}
+                  <span className="text-[8px] font-bold text-slate-400 bg-slate-950/70 border border-slate-800 px-1.5 py-0.5 rounded-md">
+                    ↔ 3D
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {/* 3D SPEZIALSCHLAG-VORSCHAU (NUR IM SCHLAG-TAB) */}
+            {activeCategory === "shot" && (
+              <div className="relative shrink-0 border-b border-slate-800/90 bg-[radial-gradient(ellipse_at_center,_rgba(249,115,22,0.22)_0%,_rgba(3,6,17,0.96)_72%)]">
+                <div className="w-full h-40 sm:h-48">
+                  <ShopPreviewErrorBoundary key={equippedSkinAsset.id}>
+                    <Canvas
+                      dpr={[1, 2]}
+                      camera={{ position: [0.35, 0.2, 3.2], fov: 38 }}
+                      gl={{ antialias: true, alpha: true }}
+                    >
+                      <ambientLight intensity={0.95} />
+                      <directionalLight position={[3, 5, 4]} intensity={1.35} />
+                      <directionalLight position={[-3, 2, -3]} intensity={0.6} color="#fb923c" />
+                      <Suspense fallback={null}>
+                        <AnimatedPadelPlayer
+                          modelUrl={equippedSkinAsset.url}
+                          racketId={previewRacket}
+                          action={shotPreviewAction}
+                          triggerKey={shotPreviewTrigger}
+                          speed={isPlayingShotPreview ? 1.25 : 1}
+                          position={[0, -0.86, 0]}
+                          scale={1.02}
+                          showRacket
+                          onActionFinished={() => setShotPreviewAction("idle")}
+                        />
+                      </Suspense>
+                      <OrbitControls
+                        enablePan={false}
+                        enableZoom={false}
+                        enableDamping
+                        dampingFactor={0.08}
+                        minPolarAngle={Math.PI / 2.7}
+                        maxPolarAngle={Math.PI / 1.95}
+                        target={[0, 0.02, 0]}
+                      />
+                    </Canvas>
+                  </ShopPreviewErrorBoundary>
+                </div>
+
+                {/* Info-Overlay oben links */}
+                <div className="pointer-events-none absolute top-2 left-3 flex items-center gap-1.5 max-w-[78%]">
+                  <span className="text-[10px] font-black text-white bg-slate-950/75 border border-slate-700/80 px-2 py-0.5 rounded-md backdrop-blur-sm truncate">
+                    {previewShotDetails.displayName}
+                  </span>
+                  <span className="text-[8px] font-black uppercase tracking-wider text-orange-300 bg-orange-950/75 border border-orange-500/40 px-1.5 py-0.5 rounded-md shrink-0">
+                    {previewShotItem.badge}
+                  </span>
+                </div>
+
+                {/* Replay-Button unten links */}
+                <div className="absolute bottom-2 left-3 flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => triggerShotPreview(previewShotItem)}
+                    className={`text-[8px] font-black uppercase tracking-wider px-2 py-0.5 rounded-md border transition-colors ${
+                      isPlayingShotPreview
+                        ? "text-black bg-amber-400 border-amber-300"
+                        : "text-orange-200 bg-slate-950/80 hover:bg-orange-950/80 border-orange-500/50"
+                    }`}
+                  >
+                    ▶ {lang === "en" ? "Replay" : lang === "es" ? "Repetir" : "Nochmal"}
+                  </button>
+                </div>
+
+                {/* Status / 3D-Hinweis unten rechts */}
+                <div className="pointer-events-none absolute bottom-2 right-3 flex items-center gap-1.5">
+                  {previewShot === equippedShot ? (
                     <span className="text-[8px] font-black uppercase tracking-wider text-emerald-300 bg-emerald-950/75 border border-emerald-500/40 px-2 py-0.5 rounded-md">
                       ✓ {t("prof_equipped")}
                     </span>

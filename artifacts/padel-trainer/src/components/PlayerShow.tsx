@@ -396,7 +396,6 @@ export interface PlayerShowProps {
   selectedShot: ShopItem;
   shotPreviewSignal?: ShotPreviewSignal | null;
   wonTrophies: string[];
-  currentScore: number;
   lowPerfMode: boolean;
   dpr: number;
   onPerformanceDecline: (nextDpr: number) => void;
@@ -412,7 +411,6 @@ export default function PlayerShow({
   selectedShot,
   shotPreviewSignal,
   wonTrophies,
-  currentScore,
   lowPerfMode,
   dpr,
   onPerformanceDecline,
@@ -473,57 +471,96 @@ export default function PlayerShow({
   const formatTourName = (id: string) => id.replace(/-/g, ' ').toUpperCase();
 
   return (
-    <div className="w-full bg-[#050b14] border border-slate-800 rounded-2xl p-5 shadow-[inset_0_0_20px_rgba(0,0,0,0.8)] flex flex-col gap-4">
+    <div className="w-full bg-[#050b14] border border-slate-800 rounded-2xl p-4 sm:p-5 shadow-[inset_0_0_20px_rgba(0,0,0,0.8)] flex flex-col gap-3.5">
 
-      {/* TAB-UMSCHALTER: KLEIDERSCHRANK VS. TROPHÄEN */}
-      <div className="flex flex-col sm:flex-row justify-between items-center gap-3">
-        <div className="flex bg-[#03060c] p-1 rounded-xl border border-slate-800 w-full sm:w-auto">
-          <button
-            onClick={() => { setActive3DView('locker'); setActiveTrophyBanner(null); }}
-            className={`flex-1 sm:flex-initial px-4 py-2 rounded-lg text-[10px] font-black uppercase tracking-widest transition-all ${
-              active3DView === 'locker'
-                ? 'bg-gradient-to-r from-cyan-600 to-blue-600 text-white shadow-[0_0_12px_rgba(6,182,212,0.4)]'
-                : 'text-slate-500 hover:text-slate-300'
-            }`}
-          >
-            {lang === 'en' ? 'Wardrobe' : lang === 'es' ? 'Vestuario' : 'Kleiderschrank'}
-          </button>
-          <button
-            onClick={() => setActive3DView('trophies')}
-            className={`flex-1 sm:flex-initial px-4 py-2 rounded-lg text-[10px] font-black uppercase tracking-widest transition-all flex items-center justify-center gap-1.5 ${
-              active3DView === 'trophies'
-                ? 'bg-gradient-to-r from-purple-600 to-fuchsia-600 text-white shadow-[0_0_12px_rgba(168,85,247,0.4)]'
-                : 'text-slate-500 hover:text-slate-300'
-            }`}
-          >
-            <span>{t('prof_tab_trophies')}</span>
-            <span className="px-1.5 py-0.5 text-[9px] rounded bg-black/40 text-purple-200">
-              {wonTrophies.length} {t('prof_titles_count')}
-            </span>
-          </button>
-        </div>
-
-        <span className="text-[9px] font-bold text-cyan-500 uppercase tracking-widest px-2 py-1 bg-cyan-950/30 rounded border border-cyan-900/50">
-          {lowPerfMode ? t('prof_3d_eco') : t('prof_3d_view')}
-        </span>
+      {/* TAB-UMSCHALTER: KLEIDERSCHRANK VS. TROPHÄEN (VOLLE BREITE) */}
+      <div className="grid grid-cols-2 gap-1.5 bg-[#03060c] p-1 rounded-xl border border-slate-800 w-full">
+        <button
+          onClick={() => { setActive3DView('locker'); setActiveTrophyBanner(null); }}
+          className={`w-full px-4 py-2.5 rounded-lg text-[10px] sm:text-xs font-black uppercase tracking-widest transition-all ${
+            active3DView === 'locker'
+              ? 'bg-gradient-to-r from-cyan-600 to-blue-600 text-white shadow-[0_0_12px_rgba(6,182,212,0.4)]'
+              : 'text-slate-300 hover:text-white'
+          }`}
+        >
+          {lang === 'en' ? 'Wardrobe' : lang === 'es' ? 'Vestuario' : 'Kleiderschrank'}
+        </button>
+        <button
+          onClick={() => setActive3DView('trophies')}
+          className={`w-full px-4 py-2.5 rounded-lg text-[10px] sm:text-xs font-black uppercase tracking-widest transition-all flex items-center justify-center gap-1.5 ${
+            active3DView === 'trophies'
+              ? 'bg-gradient-to-r from-purple-600 to-fuchsia-600 text-white shadow-[0_0_12px_rgba(168,85,247,0.4)]'
+              : 'text-slate-300 hover:text-white'
+          }`}
+        >
+          <span>{t('prof_tab_trophies')}</span>
+          <span className="px-1.5 py-0.5 text-[9px] rounded bg-black/40 text-purple-200">
+            {wonTrophies.length} {t('prof_titles_count')}
+          </span>
+        </button>
       </div>
 
-      {/* TOUR RANKING FORTSCHRITTSBALKEN */}
-      <div className="w-full bg-[#030611]/90 border border-slate-800/80 rounded-xl p-3.5 flex flex-col gap-1.5">
-        <div className="flex justify-between items-end">
-          <span className="text-[9px] font-bold text-slate-500 uppercase tracking-widest">Open</span>
-          <span className="text-[11px] font-black tracking-widest text-purple-400">{currentScore} TacScore</span>
-          <span className="text-[9px] font-bold text-amber-500 uppercase tracking-widest">Major</span>
+      {/* POSEN-, SPEZIALSCHLAG- & ANSICHTS-STEUERUNG ÜBER DER 3D-BOX (VOLLE BREITE) */}
+      {active3DView === 'locker' && (
+        <div className="w-full bg-[#030611]/95 border border-slate-800 rounded-xl p-2 flex flex-wrap gap-1.5">
+          <button
+            onClick={() => {
+              setLockerAction('idle');
+              setActiveShotBadge(null);
+            }}
+            className={`flex-1 min-w-[105px] px-2.5 py-2 rounded-lg text-[9px] sm:text-[10px] font-black uppercase tracking-wider border text-center whitespace-nowrap transition-all ${
+              lockerAction === 'idle'
+                ? 'bg-gradient-to-r from-cyan-600 to-blue-600 border-cyan-400 text-white shadow-[0_0_10px_rgba(6,182,212,0.35)]'
+                : 'bg-slate-900 border-slate-700/80 text-slate-200 hover:text-white hover:border-slate-500'
+            }`}
+          >
+            {lang === 'en' ? 'Ready Stance' : lang === 'es' ? 'Posición base' : 'Grundstellung'}
+          </button>
+          <button
+            onClick={() => {
+              setLockerAction('a_pose');
+              setActiveShotBadge(null);
+            }}
+            className={`flex-1 min-w-[78px] px-2.5 py-2 rounded-lg text-[9px] sm:text-[10px] font-black uppercase tracking-wider border text-center whitespace-nowrap transition-all ${
+              lockerAction === 'a_pose'
+                ? 'bg-gradient-to-r from-cyan-600 to-blue-600 border-cyan-400 text-white shadow-[0_0_10px_rgba(6,182,212,0.35)]'
+                : 'bg-slate-900 border-slate-700/80 text-slate-200 hover:text-white hover:border-slate-500'
+            }`}
+          >
+            A-Pose
+          </button>
+          <button
+            onClick={() => triggerShotPreview(selectedShot)}
+            className={`flex-1 min-w-[105px] px-2.5 py-2 rounded-lg text-[9px] sm:text-[10px] font-black uppercase tracking-wider border text-center whitespace-nowrap transition-all ${
+              isPlayingShot
+                ? 'bg-gradient-to-r from-orange-500 to-amber-500 border-amber-300 text-black shadow-[0_0_12px_rgba(245,158,11,0.4)]'
+                : 'bg-orange-950/50 border-orange-500/50 text-orange-200 hover:bg-orange-900/60 hover:text-white'
+            }`}
+          >
+            ▶ {lang === 'en' ? 'Test Shot' : lang === 'es' ? 'Probar Golpe' : 'Schlag testen'}
+          </button>
+          <button
+            onClick={() => setShowLockerRacket((v) => !v)}
+            className={`flex-1 min-w-[82px] px-2.5 py-2 rounded-lg text-[9px] sm:text-[10px] font-black uppercase tracking-wider border text-center whitespace-nowrap transition-all ${
+              showLockerRacket
+                ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
+                : 'bg-slate-900 border-slate-700/80 text-slate-300 hover:text-white'
+            }`}
+          >
+            {lang === 'en' ? 'Racket' : lang === 'es' ? 'Pala' : 'Schläger'}
+          </button>
+          <button
+            onClick={() => setLockerAutoRotate((v) => !v)}
+            className={`flex-1 min-w-[78px] px-2.5 py-2 rounded-lg text-[9px] sm:text-[10px] font-black uppercase tracking-wider border text-center whitespace-nowrap transition-all ${
+              lockerAutoRotate
+                ? 'bg-purple-500/25 border-purple-400 text-purple-200'
+                : 'bg-slate-900 border-slate-700/80 text-slate-300 hover:text-white'
+            }`}
+          >
+            {lang === 'en' ? 'Rotate' : lang === 'es' ? 'Girar' : 'Drehen'}
+          </button>
         </div>
-        <div className="w-full h-2.5 bg-[#050b18] border border-slate-800 rounded-full overflow-hidden relative">
-          <div className="absolute top-0 bottom-0 left-1/3 w-px bg-slate-700/80 z-10" />
-          <div className="absolute top-0 bottom-0 left-2/3 w-px bg-slate-700/80 z-10" />
-          <div
-            className="h-full bg-gradient-to-r from-cyan-500 via-purple-500 to-amber-500 shadow-[0_0_15px_rgba(168,85,247,0.6)] transition-all duration-1000 ease-out relative z-0"
-            style={{ width: `${Math.min(100, Math.max(5, (currentScore / 6000) * 100))}%` }}
-          />
-        </div>
-      </div>
+      )}
 
       {/* GEMEINSAMER 3D CANVAS CONTAINER */}
       <div
@@ -571,7 +608,7 @@ export default function PlayerShow({
 
         {active3DView === 'trophies' && (
           <div className="absolute top-3 left-4 z-10 pointer-events-none">
-            <span className="text-[8px] text-cyan-400 uppercase tracking-widest font-black block drop-shadow-[0_0_5px_rgba(6,182,212,0.8)]">
+            <span className="text-[8px] text-cyan-300 uppercase tracking-widest font-black block drop-shadow-[0_0_5px_rgba(6,182,212,0.8)]">
               {t('prof_vault_title')}
             </span>
           </div>
@@ -579,7 +616,7 @@ export default function PlayerShow({
 
         {active3DView === 'trophies' && wonTrophies.length === 0 && (
           <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-10">
-            <span className="text-[10px] text-slate-600 font-bold uppercase tracking-widest">
+            <span className="text-[10px] text-slate-300 font-bold uppercase tracking-widest">
               {t('prof_vault_empty')}
             </span>
           </div>
@@ -701,34 +738,33 @@ export default function PlayerShow({
               onClick={() => setActiveTrophyBanner(null)}
               className="absolute bottom-4 left-1/2 -translate-x-1/2 w-[90%] max-w-sm bg-slate-900/95 border border-cyan-500/50 rounded-xl p-4 shadow-[0_0_20px_rgba(6,182,212,0.4)] cursor-pointer z-20 flex flex-col items-center text-center"
             >
-              <span className="text-[9px] font-black text-cyan-500 uppercase tracking-widest mb-1">
+              <span className="text-[9px] font-black text-cyan-300 uppercase tracking-widest mb-1">
                 {t('prof_winner')}
               </span>
               <h4 className="text-sm font-black text-white uppercase tracking-wider">
                 {formatTourName(activeTrophyBanner)}
               </h4>
-              <span className="text-[8px] text-slate-400 mt-2">{t('prof_click_close')}</span>
+              <span className="text-[8px] text-slate-300 mt-2">{t('prof_click_close')}</span>
             </motion.div>
           )}
         </AnimatePresence>
       </div>
 
-      {/* KLEIDERSCHRANK: SKIN-AUSWAHL & ANIMATIONS-STEUERUNG */}
+      {/* KLEIDERSCHRANK: SKIN-AUSWAHL UNTER DER 3D-BOX */}
       {active3DView === 'locker' && (
-        <div className="flex flex-col gap-2.5">
+        <div className="flex flex-col gap-2">
           {lockerModelError && (
             <div className="px-3 py-2 rounded-lg bg-amber-950/50 border border-amber-500/50 text-amber-300 text-[10px] font-bold leading-snug">
               Hinweis: Standard-Figur aktiv - <code className="text-white">{selectedSkinObj.modelUrl}</code> konnte nicht geladen werden ({lockerModelError}).
             </div>
           )}
 
-          {/* SKIN-AUSWAHL */}
           <div className="bg-[#030611]/95 border border-slate-800 rounded-xl p-3 flex flex-col gap-2">
             <div className="flex items-center justify-between">
-              <span className="text-[9px] font-black uppercase tracking-widest text-cyan-400">
+              <span className="text-[10px] font-black uppercase tracking-widest text-cyan-300">
                 {lang === 'en' ? 'Player Skins' : lang === 'es' ? 'Skins de Jugador' : 'Spieler-Skins'}
               </span>
-              <span className="text-[8px] font-bold uppercase tracking-wider text-slate-500">
+              <span className="text-[9px] font-bold uppercase tracking-wider text-slate-300">
                 {PLAYER_SKINS.length} {lang === 'en' ? 'Available' : lang === 'es' ? 'Disponibles' : 'Verfügbar'}
               </span>
             </div>
@@ -744,7 +780,7 @@ export default function PlayerShow({
                     className={`flex items-center gap-2.5 px-3 py-2 rounded-lg border text-left transition-all ${
                       isActiveSkin
                         ? 'bg-cyan-950/40 border-cyan-400 text-white shadow-[0_0_12px_rgba(6,182,212,0.25)]'
-                        : 'bg-[#060c1a] border-slate-800 text-slate-300 hover:border-slate-600 hover:text-white'
+                        : 'bg-[#060c1a] border-slate-800 text-slate-200 hover:border-slate-600 hover:text-white'
                     }`}
                   >
                     <span
@@ -754,8 +790,8 @@ export default function PlayerShow({
                       {skin.name.slice(0, 2).toUpperCase()}
                     </span>
                     <div className="min-w-0 flex-1">
-                      <div className="text-[10px] font-black leading-tight truncate">{skin.name}</div>
-                      <div className="text-[8px] font-bold uppercase tracking-wider text-slate-400 truncate">
+                      <div className="text-[10px] font-black leading-tight truncate text-white">{skin.name}</div>
+                      <div className="text-[8px] font-bold uppercase tracking-wider text-cyan-300 truncate">
                         {isActiveSkin
                           ? lang === 'en' ? 'Active' : lang === 'es' ? 'Activo' : 'Aktiv'
                           : skin.badge}
@@ -766,84 +802,19 @@ export default function PlayerShow({
               })}
 
               {/* Platzhalter-Slot für künftige Skins */}
-              <div className="flex items-center gap-2 px-3 py-2 rounded-lg border border-dashed border-slate-800/90 bg-[#040812]/60 text-slate-500 select-none">
-                <span className="w-6 h-6 rounded-full shrink-0 border border-dashed border-slate-700 flex items-center justify-center text-[10px] font-black text-slate-600">
+              <div className="flex items-center gap-2 px-3 py-2 rounded-lg border border-dashed border-slate-700 bg-[#040812]/60 text-slate-300 select-none">
+                <span className="w-6 h-6 rounded-full shrink-0 border border-dashed border-slate-500 flex items-center justify-center text-[10px] font-black text-slate-300">
                   +
                 </span>
                 <div className="min-w-0">
-                  <div className="text-[9px] font-black uppercase tracking-wider truncate">
+                  <div className="text-[9px] font-black uppercase tracking-wider truncate text-slate-200">
                     {lang === 'en' ? 'More Skins' : lang === 'es' ? 'Más Skins' : 'Weitere Skins'}
                   </div>
-                  <div className="text-[8px] font-bold text-slate-600 truncate">
+                  <div className="text-[8px] font-bold text-slate-400 truncate">
                     {lang === 'en' ? 'Coming soon' : lang === 'es' ? 'Próximamente' : 'Demnächst'}
                   </div>
                 </div>
               </div>
-            </div>
-          </div>
-
-          {/* POSEN-, SPEZIALSCHLAG- & ANSICHTS-STEUERUNG */}
-          <div className="bg-[#030611]/95 border border-slate-800 rounded-xl px-3 py-2.5 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <button
-                onClick={() => {
-                  setLockerAction('idle');
-                  setActiveShotBadge(null);
-                }}
-                className={`px-3 py-1.5 rounded-lg text-[9px] font-black uppercase tracking-wider border transition-all ${
-                  lockerAction === 'idle'
-                    ? 'bg-gradient-to-r from-cyan-600 to-blue-600 border-cyan-400 text-white'
-                    : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
-                }`}
-              >
-                {lang === 'en' ? 'Ready Stance' : lang === 'es' ? 'Posición base' : 'Grundstellung'}
-              </button>
-              <button
-                onClick={() => {
-                  setLockerAction('a_pose');
-                  setActiveShotBadge(null);
-                }}
-                className={`px-3 py-1.5 rounded-lg text-[9px] font-black uppercase tracking-wider border transition-all ${
-                  lockerAction === 'a_pose'
-                    ? 'bg-gradient-to-r from-cyan-600 to-blue-600 border-cyan-400 text-white'
-                    : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
-                }`}
-              >
-                A-Pose
-              </button>
-              <button
-                onClick={() => triggerShotPreview(selectedShot)}
-                className={`px-3 py-1.5 rounded-lg text-[9px] font-black uppercase tracking-wider border transition-all ${
-                  isPlayingShot
-                    ? 'bg-gradient-to-r from-orange-500 to-amber-500 border-amber-300 text-black shadow-[0_0_12px_rgba(245,158,11,0.4)]'
-                    : 'bg-orange-950/40 border-orange-500/40 text-orange-300 hover:bg-orange-900/50'
-                }`}
-              >
-                ▶ {lang === 'en' ? 'Test Shot' : lang === 'es' ? 'Probar Golpe' : 'Schlag testen'}
-              </button>
-            </div>
-
-            <div className="flex items-center gap-1.5">
-              <button
-                onClick={() => setShowLockerRacket((v) => !v)}
-                className={`px-2.5 py-1.5 rounded-lg text-[9px] font-black uppercase tracking-wider border transition-all ${
-                  showLockerRacket
-                    ? 'bg-cyan-500/20 border-cyan-400 text-cyan-300'
-                    : 'bg-slate-900 border-slate-700 text-slate-400'
-                }`}
-              >
-                {lang === 'en' ? 'Racket' : lang === 'es' ? 'Pala' : 'Schläger'}
-              </button>
-              <button
-                onClick={() => setLockerAutoRotate((v) => !v)}
-                className={`px-2.5 py-1.5 rounded-lg text-[9px] font-black uppercase tracking-wider border transition-all ${
-                  lockerAutoRotate
-                    ? 'bg-purple-500/25 border-purple-400 text-purple-300'
-                    : 'bg-slate-900 border-slate-700 text-slate-400'
-                }`}
-              >
-                {lang === 'en' ? 'Rotate' : lang === 'es' ? 'Girar' : 'Drehen'}
-              </button>
             </div>
           </div>
         </div>

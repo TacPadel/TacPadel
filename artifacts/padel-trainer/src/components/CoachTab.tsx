@@ -116,7 +116,7 @@ const getDiagnosisMeta = (diagnosis: DiagnosisType, lang: string) => {
       default:
         return {
           badge: "📊 COLLECTING DATA",
-          color: "text-slate-400 bg-slate-900 border-slate-700",
+          color: "text-slate-300 bg-slate-900 border-slate-700",
           tip: "Complete a few Trainer drills or a 3D Match to unlock your comparison.",
         };
     }
@@ -163,7 +163,7 @@ const getDiagnosisMeta = (diagnosis: DiagnosisType, lang: string) => {
       default:
         return {
           badge: "📊 RECOPILANDO",
-          color: "text-slate-400 bg-slate-900 border-slate-700",
+          color: "text-slate-300 bg-slate-900 border-slate-700",
           tip: "Juega en el Entrenador o un Partido 3D para activar tu radar.",
         };
     }
@@ -209,7 +209,7 @@ const getDiagnosisMeta = (diagnosis: DiagnosisType, lang: string) => {
     default:
       return {
         badge: "📊 DATEN WERDEN GESAMMELT",
-        color: "text-slate-400 bg-slate-900 border-slate-700",
+        color: "text-slate-300 bg-slate-900 border-slate-700",
         tip: "Starte im Taktik-Trainer oder im 3D-Match – dein Coach analysiert jeden Zug automatisch.",
       };
   }
@@ -413,8 +413,8 @@ export default function CoachTab({
       transition={{ duration: 0.2 }}
       className="w-full flex flex-col gap-5 pb-10 select-none text-slate-200"
     >
-      {/* 1. COACH HERO HEADER */}
-      <div className="w-full bg-[#050b18]/95 border border-cyan-500/40 rounded-2xl p-5 sm:p-6 shadow-[0_0_40px_rgba(6,182,212,0.12)] relative overflow-hidden">
+      {/* 1. COACH HERO HEADER + TOUR RANKING FORTSCHRITTSBALKEN */}
+      <div className="w-full bg-[#050b18]/95 border border-cyan-500/40 rounded-2xl p-5 sm:p-6 shadow-[0_0_40px_rgba(6,182,212,0.12)] relative overflow-hidden flex flex-col gap-4">
         <div className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-cyan-400 via-blue-500 to-orange-500" />
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-center gap-3.5">
@@ -432,7 +432,7 @@ export default function CoachTab({
               <h1 className="text-xl sm:text-2xl font-black text-white uppercase tracking-wider leading-tight">
                 TacPadel Coach
               </h1>
-              <p className="text-xs text-slate-400 mt-0.5">
+              <p className="text-xs text-slate-300 mt-0.5">
                 {lang === "en"
                   ? `Theory vs. Match comparison for ${userName}`
                   : lang === "es"
@@ -460,11 +460,30 @@ export default function CoachTab({
               </div>
             </div>
             <div className="bg-[#030611] border border-slate-700/70 rounded-xl px-3 py-2 text-center">
-              <div className="text-[9px] font-black uppercase tracking-wider text-slate-400">
+              <div className="text-[9px] font-black uppercase tracking-wider text-slate-300">
                 TacScore
               </div>
               <div className="text-base font-black text-emerald-400">{totalPoints}</div>
             </div>
+          </div>
+        </div>
+
+        {/* TOUR RANKING FORTSCHRITTSBALKEN (AUS DEM PROFIL ÜBERNOMMEN) */}
+        <div className="w-full bg-[#030611]/90 border border-slate-800/80 rounded-xl p-3.5 flex flex-col gap-1.5">
+          <div className="flex justify-between items-end">
+            <span className="text-[9px] font-bold text-slate-300 uppercase tracking-widest">Open</span>
+            <span className="text-[11px] font-black tracking-widest text-purple-300">
+              {totalPoints} TacScore
+            </span>
+            <span className="text-[9px] font-bold text-amber-400 uppercase tracking-widest">Major</span>
+          </div>
+          <div className="w-full h-2.5 bg-[#050b18] border border-slate-800 rounded-full overflow-hidden relative">
+            <div className="absolute top-0 bottom-0 left-1/3 w-px bg-slate-700/80 z-10" />
+            <div className="absolute top-0 bottom-0 left-2/3 w-px bg-slate-700/80 z-10" />
+            <div
+              className="h-full bg-gradient-to-r from-cyan-500 via-purple-500 to-amber-500 shadow-[0_0_15px_rgba(168,85,247,0.6)] transition-all duration-1000 ease-out relative z-0"
+              style={{ width: `${Math.min(100, Math.max(5, (totalPoints / 6000) * 100))}%` }}
+            />
           </div>
         </div>
       </div>
@@ -635,7 +654,7 @@ export default function CoachTab({
               <div className="bg-gradient-to-br from-[#071126] to-[#040914] border border-orange-500/40 rounded-xl p-4 sm:p-5 flex flex-col gap-3.5 shadow-[0_0_25px_rgba(249,115,22,0.12)]">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <span className="text-[10px] font-black uppercase tracking-[0.2em] text-slate-400">
+                    <span className="text-[10px] font-black uppercase tracking-[0.2em] text-slate-300">
                       {lang === "en"
                         ? "COACH RECOMMENDATION #1"
                         : lang === "es"
@@ -665,7 +684,7 @@ export default function CoachTab({
                           ? `${summary.primaryFocus.trainerPct}%`
                           : "—"}
                       </span>{" "}
-                      • Match:{" "}
+                      - Match:{" "}
                       <span className="text-orange-400">
                         {summary.primaryFocus.matchPct !== null
                           ? `${summary.primaryFocus.matchPct}%`
@@ -707,7 +726,7 @@ export default function CoachTab({
       {/* 4. DETAIL-VERGLEICH ALLER 6 ACHSEN (THEORIE VS. PRAXIS) */}
       {entitlements.hasFullCoachAnalytics && summary && hasAnyRadarData && (
         <div className="w-full bg-[#050b18]/90 border border-slate-800 rounded-2xl p-5 flex flex-col gap-3.5">
-          <h2 className="text-xs sm:text-sm font-black uppercase tracking-widest text-slate-300">
+          <h2 className="text-xs sm:text-sm font-black uppercase tracking-widest text-slate-200">
             📐{" "}
             {lang === "en"
               ? "Detailed Comparison (6 Tactical Axes)"
@@ -774,7 +793,7 @@ export default function CoachTab({
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {/* Fehler-Aufschlüsselung */}
           <div className="bg-[#050b18]/90 border border-slate-800 rounded-2xl p-5 flex flex-col gap-3">
-            <h2 className="text-xs sm:text-sm font-black uppercase tracking-widest text-slate-300">
+            <h2 className="text-xs sm:text-sm font-black uppercase tracking-widest text-slate-200">
               🔍{" "}
               {lang === "en"
                 ? "Live Match Error Breakdown"
@@ -820,7 +839,7 @@ export default function CoachTab({
 
           {/* Stärkster & schwächster Schlag */}
           <div className="bg-[#050b18]/90 border border-slate-800 rounded-2xl p-5 flex flex-col gap-3">
-            <h2 className="text-xs sm:text-sm font-black uppercase tracking-widest text-slate-300">
+            <h2 className="text-xs sm:text-sm font-black uppercase tracking-widest text-slate-200">
               🎾{" "}
               {lang === "en"
                 ? "Shot Profile (Combined)"
@@ -845,7 +864,7 @@ export default function CoachTab({
                       : "—"}
                   </span>
                   {summary?.weakestShot && (
-                    <span className="text-[10px] text-slate-400 block mt-0.5">
+                    <span className="text-[10px] text-slate-300 block mt-0.5">
                       Trainer: {summary.weakestShot.trainerPct !== null ? `${summary.weakestShot.trainerPct}%` : "—"} • Match:{" "}
                       {summary.weakestShot.matchPct !== null ? `${summary.weakestShot.matchPct}%` : "—"}
                     </span>
@@ -892,7 +911,7 @@ export default function CoachTab({
             className={`flex-1 py-3 rounded-lg text-[10px] sm:text-xs font-black uppercase tracking-widest transition-all ${
               statsMode === "single"
                 ? "bg-gradient-to-r from-cyan-600 to-blue-600 text-white shadow-[0_0_15px_rgba(6,182,212,0.4)]"
-                : "text-slate-500 hover:text-slate-300"
+                : "text-slate-400 hover:text-slate-200"
             }`}
           >
             {t("prof_filter_single")}
@@ -902,7 +921,7 @@ export default function CoachTab({
             className={`flex-1 py-3 rounded-lg text-[10px] sm:text-xs font-black uppercase tracking-widest transition-all ${
               statsMode === "tournament"
                 ? "bg-gradient-to-r from-purple-600 to-fuchsia-600 text-white shadow-[0_0_15px_rgba(168,85,247,0.4)]"
-                : "text-slate-500 hover:text-slate-300"
+                : "text-slate-400 hover:text-slate-200"
             }`}
           >
             {t("prof_filter_tour")}
@@ -910,7 +929,7 @@ export default function CoachTab({
         </div>
 
         {!userId ? (
-          <div className="w-full bg-[#030611]/90 border border-slate-800/80 rounded-xl p-4 text-xs text-slate-400">
+          <div className="w-full bg-[#030611]/90 border border-slate-800/80 rounded-xl p-4 text-xs text-slate-300">
             {lang === "en"
               ? "Sign in to save your long-term match history, balance & score curve across devices. Your Weakness Radar above already tracks locally!"
               : lang === "es"
@@ -926,12 +945,12 @@ export default function CoachTab({
                   {t("prof_balance_title")} (
                   {statsMode === "single" ? t("prof_mode_single") : t("prof_mode_tour")})
                 </h3>
-                <span className="text-[9px] text-slate-500 font-bold uppercase tracking-widest mt-1">
+                <span className="text-[9px] text-slate-400 font-bold uppercase tracking-widest mt-1">
                   {t("prof_balance_sub")}
                 </span>
                 {filteredMatchStats.recentForm.length > 0 && (
                   <div className="flex items-center justify-center sm:justify-start gap-1.5 mt-2.5">
-                    <span className="text-[9px] font-bold uppercase tracking-widest text-slate-500 mr-1">
+                    <span className="text-[9px] font-bold uppercase tracking-widest text-slate-400 mr-1">
                       Form:
                     </span>
                     {filteredMatchStats.recentForm.map((res, idx) => (
@@ -995,7 +1014,7 @@ export default function CoachTab({
                   <span className="text-2xl font-black text-white drop-shadow-[0_0_8px_rgba(255,255,255,0.3)]">
                     {filteredMatchStats.aggStats.avgWinners}
                   </span>
-                  <span className="text-[9px] text-slate-500 uppercase tracking-widest font-bold mt-1">
+                  <span className="text-[9px] text-slate-300 uppercase tracking-widest font-bold mt-1">
                     {t("prof_stat_winners")}
                   </span>
                 </div>
@@ -1003,7 +1022,7 @@ export default function CoachTab({
                   <span className="text-2xl font-black text-white drop-shadow-[0_0_8px_rgba(255,255,255,0.3)]">
                     {filteredMatchStats.aggStats.avgAces}
                   </span>
-                  <span className="text-[9px] text-slate-500 uppercase tracking-widest font-bold mt-1">
+                  <span className="text-[9px] text-slate-300 uppercase tracking-widest font-bold mt-1">
                     {t("prof_stat_aces")}
                   </span>
                 </div>
@@ -1011,7 +1030,7 @@ export default function CoachTab({
                   <span className="text-2xl font-black text-red-400 drop-shadow-[0_0_8px_rgba(239,68,68,0.3)]">
                     {filteredMatchStats.aggStats.avgErrors}
                   </span>
-                  <span className="text-[9px] text-red-900/80 uppercase tracking-widest font-bold mt-1">
+                  <span className="text-[9px] text-red-300/90 uppercase tracking-widest font-bold mt-1">
                     {t("prof_stat_errors")}
                   </span>
                 </div>
@@ -1020,7 +1039,7 @@ export default function CoachTab({
                   <span className="text-2xl font-black text-emerald-400 drop-shadow-[0_0_8px_rgba(16,185,129,0.5)]">
                     {filteredMatchStats.aggStats.perfectRatio}%
                   </span>
-                  <span className="text-[9px] text-emerald-700/80 uppercase tracking-widest font-bold mt-1">
+                  <span className="text-[9px] text-emerald-300/90 uppercase tracking-widest font-bold mt-1">
                     {t("prof_stat_perfect")}
                   </span>
                 </div>
@@ -1097,7 +1116,7 @@ export default function CoachTab({
           <span className="text-sm font-black text-white">
             {lang === "en" ? "Tactic Trainer →" : lang === "es" ? "Entrenador →" : "Taktik-Trainer →"}
           </span>
-          <span className="text-[11px] text-slate-400">
+          <span className="text-[11px] text-slate-300">
             {lang === "en"
               ? "Build tactical foundations"
               : lang === "es"
@@ -1116,7 +1135,7 @@ export default function CoachTab({
           <span className="text-sm font-black text-white">
             {lang === "en" ? "3D Match →" : lang === "es" ? "Partido 3D →" : "3D-Match →"}
           </span>
-          <span className="text-[11px] text-slate-400">
+          <span className="text-[11px] text-slate-300">
             {lang === "en"
               ? "Apply tactics under pressure"
               : lang === "es"
@@ -1135,7 +1154,7 @@ export default function CoachTab({
           <span className="text-sm font-black text-white">
             {lang === "en" ? "Tactics Board →" : lang === "es" ? "Pizarra Táctica →" : "TaktikBoard →"}
           </span>
-          <span className="text-[11px] text-slate-400">
+          <span className="text-[11px] text-slate-300">
             {lang === "en"
               ? "Draw plays & analyze gaps"
               : lang === "es"
@@ -1159,7 +1178,7 @@ export default function CoachTab({
           <span className="text-sm font-black text-white">
             📘 {t("pb_hub_title")} →
           </span>
-          <span className="text-[11px] text-slate-400">
+          <span className="text-[11px] text-slate-300">
             {lang === "en"
               ? "3D Replays, Drills & Share"
               : lang === "es"

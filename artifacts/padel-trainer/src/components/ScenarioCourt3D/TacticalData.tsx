@@ -34,12 +34,16 @@ export const OPP2_MODEL_URL = `${MODEL_BASE_PATH}/meshy_opp2.glb`;
 const COURT_PLAYER_SCALE = 1.25;
 /** Laufgeschwindigkeit auf dem Court in m/s (gleichmäßiger Sprint statt schnellem Lerp-Rutschen) */
 const COURT_RUN_SPEED_MPS = 5.0;
+/** Sprint-Geschwindigkeit nach dem Schlag zur neuen Laufposition (z. B. nach Aufschlag ans Netz) */
+const POST_SHOT_RUN_SPEED_MPS = 6.8;
 /** Treffpunkt-Verzögerung des Balls (Sekunden) passend zu SHOT_ANIMATION_SPEED = 2.0 */
 const SHOT_IMPACT_DELAY_SEC = 0.28;
 /** Kurzes Halten am Schlagpunkt bis kurz nach Treffpunkt, danach Loslaufen zur Zielzone */
 const SHOT_RUN_RELEASE_SEC = 0.34;
 const SHOT_ANIMATION_SPEED = 2.0;
 const WALK_ANIMATION_SPEED = 1.25;
+/** Schnellere Renn-Animation für den Sprint nach dem Schlag */
+const POST_SHOT_WALK_ANIMATION_SPEED = 1.85;
 
 function getZoneCenter3D(side: "left" | "right", zoneId: string): THREE.Vector3 {
   if (!zoneId || zoneId.length < 2) return new THREE.Vector3(0, 0, side === "left" ? 5 : -5);
@@ -478,6 +482,7 @@ const Real3DPlayer = memo(function Real3DPlayer({
   shotAction,
   shotTriggerKey = 0,
   moveDelaySec = 0,
+  isPostShotRun = false,
   hidePlayerLabels,
 }: {
   position: THREE.Vector3;
@@ -494,6 +499,7 @@ const Real3DPlayer = memo(function Real3DPlayer({
   shotAction?: PlayerAction | null;
   shotTriggerKey?: number;
   moveDelaySec?: number;
+  isPostShotRun?: boolean;
   hidePlayerLabels?: boolean;
 }) {
   const groupRef = useRef<THREE.Group>(null);
@@ -591,7 +597,8 @@ const Real3DPlayer = memo(function Real3DPlayer({
     }
 
     if (movingNow) {
-      const step = COURT_RUN_SPEED_MPS * safeDelta;
+      const runSpeed = isPostShotRun ? POST_SHOT_RUN_SPEED_MPS : COURT_RUN_SPEED_MPS;
+      const step = runSpeed * safeDelta;
       if (dist <= step) {
         group.position.set(target.x, 0, target.z);
         isMovingRef.current = false;
@@ -615,7 +622,11 @@ const Real3DPlayer = memo(function Real3DPlayer({
   });
 
   const currentAction: PlayerAction = activeShot || (isMoving ? "walk" : "idle");
-  const actionSpeed = activeShot ? SHOT_ANIMATION_SPEED : WALK_ANIMATION_SPEED;
+  const actionSpeed = activeShot
+    ? SHOT_ANIMATION_SPEED
+    : isPostShotRun
+    ? POST_SHOT_WALK_ANIMATION_SPEED
+    : WALK_ANIMATION_SPEED;
 
   const isInteractive = onClick && !disabled;
 
@@ -948,6 +959,10 @@ export default function TacticalData(
   const opp1MoveDelay = isPlayerShotInFlight && chasingOpp === "opp1" ? SHOT_IMPACT_DELAY_SEC : 0;
   const opp2MoveDelay = isPlayerShotInFlight && chasingOpp === "opp2" ? SHOT_IMPACT_DELAY_SEC : 0;
 
+  // Beschleunigter Sprint ausschließlich nach eigenem Schlag zur neuen Laufposition
+  const isTeamPostShotRun = Boolean(!props.isAiActive && props.hasSubmitted);
+  const isOppPostShotRun = Boolean(props.isAiActive && props.hasSubmitted);
+
   const youPos = useMemo(() => getZoneCenter3D("left", activeYouZone), [activeYouZone]);
   const partnerPos = useMemo(() => getZoneCenter3D("left", activePartnerZone), [activePartnerZone]);
   const opp1Pos = useMemo(() => getZoneCenter3D("right", activeOpp1Zone), [activeOpp1Zone]);
@@ -1061,6 +1076,7 @@ export default function TacticalData(
         isHitter={props.hitterId === "you"}
         shotAction={shotTrigger.hitter === "you" ? shotTrigger.action : null}
         shotTriggerKey={shotTrigger.hitter === "you" ? shotTrigger.key : 0}
+        isPostShotRun={isTeamPostShotRun}
         onClick={() => props.onPlayerClick && props.onPlayerClick("you")}
         disabled={isLocked}
         hidePlayerLabels={props.hidePlayerLabels}
@@ -1078,6 +1094,7 @@ export default function TacticalData(
         isHitter={props.hitterId === "partner"}
         shotAction={shotTrigger.hitter === "partner" ? shotTrigger.action : null}
         shotTriggerKey={shotTrigger.hitter === "partner" ? shotTrigger.key : 0}
+        isPostShotRun={isTeamPostShotRun}
         onClick={() => props.onPlayerClick && props.onPlayerClick("partner")}
         disabled={isLocked}
         hidePlayerLabels={props.hidePlayerLabels}
@@ -1096,6 +1113,7 @@ export default function TacticalData(
         shotAction={shotTrigger.hitter === "opp1" ? shotTrigger.action : null}
         shotTriggerKey={shotTrigger.hitter === "opp1" ? shotTrigger.key : 0}
         moveDelaySec={opp1MoveDelay}
+        isPostShotRun={isOppPostShotRun}
         hidePlayerLabels={props.hidePlayerLabels}
       />
 
@@ -1112,6 +1130,7 @@ export default function TacticalData(
         shotAction={shotTrigger.hitter === "opp2" ? shotTrigger.action : null}
         shotTriggerKey={shotTrigger.hitter === "opp2" ? shotTrigger.key : 0}
         moveDelaySec={opp2MoveDelay}
+        isPostShotRun={isOppPostShotRun}
         hidePlayerLabels={props.hidePlayerLabels}
       />
 

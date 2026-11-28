@@ -403,14 +403,14 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
 
   const renderStatDiff = (diff: number) => {
     if (diff === 0) {
-      return <span className="text-[10px] font-black text-slate-600 bg-slate-800/50 px-1 rounded">-</span>;
+      return <span className="text-[10px] font-black text-slate-300 bg-slate-800/70 px-1.5 rounded">-</span>;
     }
     return (
       <span
-        className={`text-[10px] font-black px-1 rounded ${
+        className={`text-[10px] font-black px-1.5 rounded ${
           diff > 0
-            ? 'text-emerald-400 bg-emerald-900/30 border border-emerald-500/30'
-            : 'text-red-400 bg-red-900/30 border border-red-500/30'
+            ? 'text-emerald-300 bg-emerald-900/40 border border-emerald-500/40'
+            : 'text-red-300 bg-red-900/40 border border-red-500/40'
         }`}
       >
         {diff > 0 ? '+' : ''}
@@ -521,8 +521,8 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
             <span
               className={`px-1.5 py-0.5 rounded ${
                 mods.smash > 0
-                  ? 'bg-orange-950/60 text-orange-400 border border-orange-500/30'
-                  : 'bg-red-950/40 text-red-400'
+                  ? 'bg-orange-950/60 text-orange-300 border border-orange-500/40'
+                  : 'bg-red-950/50 text-red-300 border border-red-500/30'
               }`}
             >
               PWR {mods.smash > 0 ? `+${mods.smash}` : mods.smash}
@@ -532,8 +532,8 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
             <span
               className={`px-1.5 py-0.5 rounded ${
                 mods.control > 0
-                  ? 'bg-cyan-950/60 text-cyan-400 border border-cyan-500/30'
-                  : 'bg-red-950/40 text-red-400'
+                  ? 'bg-cyan-950/60 text-cyan-300 border border-cyan-500/40'
+                  : 'bg-red-950/50 text-red-300 border border-red-500/30'
               }`}
             >
               CTRL {mods.control > 0 ? `+${mods.control}` : mods.control}
@@ -543,8 +543,8 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
             <span
               className={`px-1.5 py-0.5 rounded ${
                 mods.defense > 0
-                  ? 'bg-emerald-950/60 text-emerald-400 border border-emerald-500/30'
-                  : 'bg-red-950/40 text-red-400'
+                  ? 'bg-emerald-950/60 text-emerald-300 border border-emerald-500/40'
+                  : 'bg-red-950/50 text-red-300 border border-red-500/30'
               }`}
             >
               DEF {mods.defense > 0 ? `+${mods.defense}` : mods.defense}
@@ -554,8 +554,8 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
             <span
               className={`px-1.5 py-0.5 rounded ${
                 mods.agility > 0
-                  ? 'bg-purple-950/60 text-purple-400 border border-purple-500/30'
-                  : 'bg-red-950/40 text-red-400'
+                  ? 'bg-purple-950/60 text-purple-300 border border-purple-500/40'
+                  : 'bg-red-950/50 text-red-300 border border-red-500/30'
               }`}
             >
               AGI {mods.agility > 0 ? `+${mods.agility}` : mods.agility}
@@ -565,7 +565,7 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
 
         <div className="flex flex-col gap-1">
           <div className="flex justify-between items-center text-[8px] font-black uppercase tracking-wider">
-            <span className={details.canUpgrade ? 'text-amber-400 animate-pulse' : 'text-slate-400'}>
+            <span className={details.canUpgrade ? 'text-amber-300 animate-pulse' : 'text-slate-200'}>
               {details.isMaxLevel
                 ? maxLevelLabel
                 : details.canUpgrade
@@ -599,8 +599,8 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
               details.canUpgrade && canAffordTp
                 ? 'bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-black shadow-[0_0_12px_rgba(245,158,11,0.4)]'
                 : details.canUpgrade && !canAffordTp
-                ? 'bg-slate-800 text-amber-400/70 border border-amber-500/30'
-                : 'bg-slate-900/80 text-slate-500 border border-slate-800'
+                ? 'bg-slate-800 text-amber-300 border border-amber-500/40'
+                : 'bg-slate-900/90 text-slate-300 border border-slate-700'
             }`}
           >
             <span>
@@ -762,7 +762,7 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
                 className="w-28 h-28 rounded-full object-cover border-4 border-cyan-500/20 shadow-[0_0_20px_rgba(6,182,212,0.3)] group-hover:border-cyan-500/50 transition-colors"
               />
             ) : (
-              <div className="w-28 h-28 bg-cyan-950/30 rounded-full flex items-center justify-center mx-auto text-cyan-400 text-2xl font-black tracking-widest border-2 border-dashed border-cyan-500/50 group-hover:bg-cyan-900/50 transition-colors shadow-sm">
+              <div className="w-28 h-28 bg-cyan-950/30 rounded-full flex items-center justify-center mx-auto text-cyan-300 text-2xl font-black tracking-widest border-2 border-dashed border-cyan-500/50 group-hover:bg-cyan-900/50 transition-colors shadow-sm">
                 {avatarInitials}
               </div>
             )}
@@ -779,7 +779,7 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
             className="hidden"
           />
           {isUploading && (
-            <span className="text-[10px] text-cyan-400 mt-3 font-bold animate-pulse uppercase tracking-wider">
+            <span className="text-[10px] text-cyan-300 mt-3 font-bold animate-pulse uppercase tracking-wider">
               {t('prof_uploading')}
             </span>
           )}
@@ -805,8 +805,8 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
                 exit={{ opacity: 0, x: 20 }}
                 className={`px-3 py-1.5 rounded-lg text-xs font-bold ${
                   message.type === 'success'
-                    ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
-                    : 'bg-red-500/10 text-red-400 border border-red-500/20'
+                    ? 'bg-emerald-500/10 text-emerald-300 border border-emerald-500/30'
+                    : 'bg-red-500/10 text-red-300 border border-red-500/30'
                 }`}
               >
                 {isSaving ? t('prof_saving') : message.text}
@@ -816,15 +816,15 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 w-full">
             <div className="flex flex-col gap-1.5 text-left">
-              <label className="text-[10px] font-bold tracking-widest text-slate-500 uppercase ml-1">
+              <label className="text-[10px] font-bold tracking-widest text-cyan-300 uppercase ml-1">
                 {t('prof_email')}
               </label>
-              <div className="px-4 py-3 bg-[#030611] border border-slate-800 rounded-xl text-slate-500 text-xs font-semibold cursor-not-allowed">
+              <div className="px-4 py-3 bg-[#030611] border border-slate-700/80 rounded-xl text-slate-300 text-xs font-semibold cursor-not-allowed truncate">
                 {user?.email}
               </div>
             </div>
             <div className="flex flex-col gap-1.5 text-left relative group">
-              <label className="text-[10px] font-bold tracking-widest text-cyan-500 uppercase ml-1">
+              <label className="text-[10px] font-bold tracking-widest text-cyan-300 uppercase ml-1">
                 {t('prof_player_name')}
               </label>
               <input
@@ -834,14 +834,14 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
                 onBlur={handleAutoSave}
                 onKeyDown={(e) => e.key === 'Enter' && handleAutoSave()}
                 placeholder={t('prof_name_placeholder')}
-                className="px-4 py-3 bg-[#050b18] border border-cyan-900/50 focus:border-cyan-400 rounded-xl text-white text-sm font-bold outline-none transition-colors shadow-[inset_0_0_10px_rgba(0,0,0,0.5)]"
+                className="px-4 py-3 bg-[#050b18] border border-cyan-900/60 focus:border-cyan-400 rounded-xl text-white text-sm font-bold outline-none transition-colors shadow-[inset_0_0_10px_rgba(0,0,0,0.5)]"
               />
             </div>
           </div>
 
           <div className="grid grid-cols-1 w-full mt-1">
             <div className="flex flex-col gap-1.5 text-left relative group">
-              <label className="text-[10px] font-bold tracking-widest text-purple-400 uppercase ml-1">
+              <label className="text-[10px] font-bold tracking-widest text-purple-300 uppercase ml-1">
                 {t('prof_team_name')}
               </label>
               <input
@@ -851,11 +851,11 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
                 onBlur={handleAutoSave}
                 onKeyDown={(e) => e.key === 'Enter' && handleAutoSave()}
                 placeholder={t('prof_team_placeholder')}
-                className="px-4 py-3 bg-[#050b18] border border-purple-900/50 focus:border-purple-400 rounded-xl text-white text-sm font-bold outline-none transition-colors shadow-[inset_0_0_10px_rgba(0,0,0,0.5)]"
+                className="px-4 py-3 bg-[#050b18] border border-purple-900/60 focus:border-purple-400 rounded-xl text-white text-sm font-bold outline-none transition-colors shadow-[inset_0_0_10px_rgba(0,0,0,0.5)]"
               />
             </div>
           </div>
-          <span className="text-[8px] text-slate-500 text-right mt-[-4px] mr-2">
+          <span className="text-[9px] text-slate-300 text-right mt-[-4px] mr-2">
             {t('prof_autosave_hint')}
           </span>
         </div>
@@ -874,7 +874,7 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
             <span className="text-xs font-black uppercase tracking-widest text-white group-hover:text-cyan-300 transition-colors">
               TacPadel Coach
             </span>
-            <span className="text-[10px] text-slate-400 font-semibold">
+            <span className="text-[10px] text-slate-300 font-semibold">
               {lang === 'en'
                 ? 'Weakness Radar, Match Balance, Shot Analysis & Score Chart'
                 : lang === 'es'
@@ -883,7 +883,7 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
             </span>
           </div>
         </div>
-        <span className="text-[10px] font-black uppercase tracking-widest text-cyan-400 shrink-0 group-hover:translate-x-1 transition-transform">
+        <span className="text-[10px] font-black uppercase tracking-widest text-cyan-300 shrink-0 group-hover:translate-x-1 transition-transform">
           {lang === 'en' ? 'Open ->' : lang === 'es' ? 'Abrir ->' : 'Öffnen ->'}
         </span>
       </button>
@@ -901,7 +901,6 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
         selectedShot={selectedShotObj}
         shotPreviewSignal={shotPreviewSignal}
         wonTrophies={wonTrophies}
-        currentScore={currentScore}
         lowPerfMode={lowPerfMode}
         dpr={dpr}
         onPerformanceDecline={(nextDpr) => {
@@ -928,10 +927,10 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
         <div className="w-full bg-[#030611]/80 border border-slate-800/80 rounded-xl p-5 shadow-lg flex flex-col justify-between">
           <div className="flex justify-between items-center mb-4 border-b border-slate-800/80 pb-3 gap-2">
             <div>
-              <h3 className="text-[10px] font-black tracking-widest text-cyan-400 uppercase">
+              <h3 className="text-[11px] font-black tracking-widest text-cyan-300 uppercase">
                 {t('prof_inventory_title')}
               </h3>
-              <span className="text-[9px] text-slate-500 font-bold">{t('prof_inventory_sub')}</span>
+              <span className="text-[10px] text-slate-300 font-semibold">{t('prof_inventory_sub')}</span>
             </div>
             <button
               onClick={() => setIsShopModalOpen(true)}
@@ -950,12 +949,12 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             <div className="flex flex-col gap-3">
               {/* 1. PARTNER-INVENTAR */}
-              <div className="bg-[#050b18] p-3 rounded-lg border border-slate-800/50 flex flex-col gap-2 shadow-[inset_0_0_10px_rgba(0,0,0,0.5)]">
+              <div className="bg-[#050b18] p-3 rounded-lg border border-slate-800/70 flex flex-col gap-2 shadow-[inset_0_0_10px_rgba(0,0,0,0.5)]">
                 <div className="flex justify-between items-center">
-                  <label className="text-[9px] font-bold tracking-widest text-slate-500 uppercase">
-                    {t('prof_partner_sec')} ({ownedPartners.length})
+                  <label className="text-[10px] font-black tracking-widest text-cyan-300 uppercase">
+                    {t('prof_partner_sec')}
                   </label>
-                  <span className="text-[9px] font-black uppercase tracking-wider text-emerald-400">
+                  <span className="text-[9px] font-black uppercase tracking-wider text-emerald-300">
                     {equippedPartner === partnerId ? t('prof_status_equipped') : selectedPartnerObj.badge}
                   </span>
                 </div>
@@ -975,7 +974,7 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
                     preloadAnimatedPartner(nextPartner);
                     supabase.from('user_stats').update({ partner_id: nextPartner }).eq('id', user.id).then(() => {});
                   }}
-                  className={`px-3 py-2 bg-[#0a1122] border border-slate-700/50 focus:border-cyan-500/50 rounded-lg text-white text-xs font-bold outline-none transition-colors appearance-none ${
+                  className={`px-3 py-2 bg-[#0a1122] border border-slate-700/70 focus:border-cyan-400 rounded-lg text-white text-xs font-bold outline-none transition-colors appearance-none ${
                     isMatchLocked ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
                   }`}
                 >
@@ -989,7 +988,7 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
                   })}
                 </select>
                 {selectedPartnerObj.perk && (
-                  <span className="text-[10px] text-slate-400 italic">
+                  <span className="text-[10px] text-slate-200 italic">
                     Perk: {formatPartnerPerk(selectedPartnerObj.id, lang, selectedPartnerObj.perk)}
                   </span>
                 )}
@@ -1000,7 +999,7 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
                   <button
                     disabled={isMatchLocked}
                     onClick={() => handleEquipItem(selectedPartnerObj, 'partner')}
-                    className="w-full py-2 rounded-lg text-[10px] font-black uppercase tracking-widest bg-cyan-600 hover:bg-cyan-500 disabled:bg-slate-800 disabled:text-slate-500 text-white transition-all shadow-[0_0_10px_rgba(6,182,212,0.3)]"
+                    className="w-full py-2 rounded-lg text-[10px] font-black uppercase tracking-widest bg-cyan-600 hover:bg-cyan-500 disabled:bg-slate-800 disabled:text-slate-300 text-white transition-all shadow-[0_0_10px_rgba(6,182,212,0.3)]"
                   >
                     {isMatchLocked ? t('lock_match_btn') : t('prof_status_owned')}
                   </button>
@@ -1008,12 +1007,12 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
               </div>
 
               {/* 2. SCHLÄGER-INVENTAR */}
-              <div className="bg-[#050b18] p-3 rounded-lg border border-slate-800/50 flex flex-col gap-2 shadow-[inset_0_0_10px_rgba(0,0,0,0.5)]">
+              <div className="bg-[#050b18] p-3 rounded-lg border border-slate-800/70 flex flex-col gap-2 shadow-[inset_0_0_10px_rgba(0,0,0,0.5)]">
                 <div className="flex justify-between items-center">
-                  <label className="text-[9px] font-bold tracking-widest text-slate-500 uppercase">
-                    {t('prof_racket_sec')} ({ownedRackets.length})
+                  <label className="text-[10px] font-black tracking-widest text-cyan-300 uppercase">
+                    {t('prof_racket_sec')}
                   </label>
-                  <span className="text-[9px] font-black uppercase tracking-wider text-cyan-400">
+                  <span className="text-[9px] font-black uppercase tracking-wider text-emerald-300">
                     {equippedRacket === racketId ? t('prof_status_equipped') : selectedRacketObj.badge}
                   </span>
                 </div>
@@ -1033,7 +1032,7 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
                     preloadEquippedRacket(nextId);
                     supabase.from('user_stats').update({ equipped_racket: nextId }).eq('id', user.id).then(() => {});
                   }}
-                  className={`px-3 py-2 bg-[#0a1122] border border-slate-700/50 focus:border-cyan-500/50 rounded-lg text-white text-xs font-bold outline-none transition-colors appearance-none ${
+                  className={`px-3 py-2 bg-[#0a1122] border border-slate-700/70 focus:border-cyan-400 rounded-lg text-white text-xs font-bold outline-none transition-colors appearance-none ${
                     isMatchLocked ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
                   }`}
                 >
@@ -1053,7 +1052,7 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
                   <button
                     disabled={isMatchLocked}
                     onClick={() => handleEquipItem(selectedRacketObj, 'racket')}
-                    className="w-full py-2 rounded-lg text-[10px] font-black uppercase tracking-widest bg-cyan-600 hover:bg-cyan-500 disabled:bg-slate-800 disabled:text-slate-500 text-white transition-all shadow-[0_0_10px_rgba(6,182,212,0.3)]"
+                    className="w-full py-2 rounded-lg text-[10px] font-black uppercase tracking-widest bg-cyan-600 hover:bg-cyan-500 disabled:bg-slate-800 disabled:text-slate-300 text-white transition-all shadow-[0_0_10px_rgba(6,182,212,0.3)]"
                   >
                     {isMatchLocked ? t('lock_match_btn') : t('prof_status_owned')}
                   </button>
@@ -1061,12 +1060,12 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
               </div>
 
               {/* 3. SPEZIAL-SCHLAG-INVENTAR (LÖST LIVE-ANIMATION IM KLEIDERSCHRANK AUS) */}
-              <div className="bg-[#050b18] p-3 rounded-lg border border-slate-800/50 flex flex-col gap-2 shadow-[inset_0_0_10px_rgba(0,0,0,0.5)]">
+              <div className="bg-[#050b18] p-3 rounded-lg border border-slate-800/70 flex flex-col gap-2 shadow-[inset_0_0_10px_rgba(0,0,0,0.5)]">
                 <div className="flex justify-between items-center">
-                  <label className="text-[9px] font-bold tracking-widest text-slate-500 uppercase">
-                    {t('prof_shot_sec')} ({ownedShots.length})
+                  <label className="text-[10px] font-black tracking-widest text-cyan-300 uppercase">
+                    {t('prof_shot_sec')}
                   </label>
-                  <span className="text-[9px] font-black uppercase tracking-wider text-orange-400">
+                  <span className="text-[9px] font-black uppercase tracking-wider text-orange-300">
                     {equippedShot === shotId ? t('prof_status_equipped') : selectedShotObj.badge}
                   </span>
                 </div>
@@ -1086,7 +1085,7 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
                     triggerLockerShotPreview(nextShot);
                     supabase.from('user_stats').update({ equipped_shot: nextShot }).eq('id', user.id).then(() => {});
                   }}
-                  className={`px-3 py-2 bg-[#0a1122] border border-slate-700/50 focus:border-cyan-500/50 rounded-lg text-white text-xs font-bold outline-none transition-colors appearance-none ${
+                  className={`px-3 py-2 bg-[#0a1122] border border-slate-700/70 focus:border-cyan-400 rounded-lg text-white text-xs font-bold outline-none transition-colors appearance-none ${
                     isMatchLocked ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
                   }`}
                 >
@@ -1106,7 +1105,7 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
                   <button
                     disabled={isMatchLocked}
                     onClick={() => handleEquipItem(selectedShotObj, 'shot')}
-                    className="w-full py-2 rounded-lg text-[10px] font-black uppercase tracking-widest bg-cyan-600 hover:bg-cyan-500 disabled:bg-slate-800 disabled:text-slate-500 text-white transition-all shadow-[0_0_10px_rgba(6,182,212,0.3)]"
+                    className="w-full py-2 rounded-lg text-[10px] font-black uppercase tracking-widest bg-cyan-600 hover:bg-cyan-500 disabled:bg-slate-800 disabled:text-slate-300 text-white transition-all shadow-[0_0_10px_rgba(6,182,212,0.3)]"
                   >
                     {isMatchLocked ? t('lock_match_btn') : t('prof_status_owned')}
                   </button>
@@ -1115,16 +1114,16 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
             </div>
 
             {/* SPIELER ATTRIBUTE & AKTIVER MATCH-EFFEKT */}
-            <div className="bg-[#050b18] p-4 rounded-lg border border-slate-800/50 flex flex-col justify-between relative overflow-hidden shadow-[inset_0_0_20px_rgba(0,0,0,0.5)]">
+            <div className="bg-[#050b18] p-4 rounded-lg border border-slate-800/70 flex flex-col justify-between relative overflow-hidden shadow-[inset_0_0_20px_rgba(0,0,0,0.5)]">
               <div className="absolute top-0 right-0 w-32 h-32 bg-orange-500/5 blur-[50px] pointer-events-none" />
 
               <div>
                 <div className="flex justify-between items-center mb-4 border-b border-slate-800 pb-2">
-                  <h4 className="text-[9px] text-slate-500 uppercase tracking-widest font-black">
+                  <h4 className="text-[10px] text-cyan-300 uppercase tracking-widest font-black">
                     {t('prof_attr_title')}
                   </h4>
                   {(partnerId !== equippedPartner || racketId !== equippedRacket || shotId !== equippedShot) && (
-                    <span className="text-[8px] font-black uppercase tracking-widest text-amber-400 bg-amber-950/40 px-2 py-0.5 rounded border border-amber-500/30">
+                    <span className="text-[8px] font-black uppercase tracking-widest text-amber-300 bg-amber-950/40 px-2 py-0.5 rounded border border-amber-500/40">
                       {t('prof_preview')}
                     </span>
                   )}
@@ -1132,12 +1131,12 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
 
                 <div className="grid grid-cols-2 gap-y-6 gap-x-4 relative z-10">
                   <div className="flex flex-col">
-                    <span className="text-[9px] text-slate-400 uppercase font-bold">Smash Power</span>
+                    <span className="text-[10px] text-slate-200 uppercase font-bold">Smash Power</span>
                     <div className="flex items-end gap-2 mt-1">
                       <span className="text-xl font-black text-white leading-none">{loadoutStats.stats.smash}</span>
                       {renderStatDiff(loadoutStats.diffs.smash)}
                     </div>
-                    <span className="text-[8px] text-slate-500 mt-1">
+                    <span className="text-[9px] text-slate-300 mt-1">
                       {t('prof_stat_winner_chance')}{' '}
                       {loadoutStats.matchModifiers.winnerChanceBonus >= 0 ? '+' : ''}
                       {Math.round(loadoutStats.matchModifiers.winnerChanceBonus * 100)}%
@@ -1145,24 +1144,24 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
                   </div>
 
                   <div className="flex flex-col">
-                    <span className="text-[9px] text-slate-400 uppercase font-bold">Control</span>
+                    <span className="text-[10px] text-slate-200 uppercase font-bold">Control</span>
                     <div className="flex items-end gap-2 mt-1">
                       <span className="text-xl font-black text-white leading-none">{loadoutStats.stats.control}</span>
                       {renderStatDiff(loadoutStats.diffs.control)}
                     </div>
-                    <span className="text-[8px] text-slate-500 mt-1">
+                    <span className="text-[9px] text-slate-300 mt-1">
                       {t('prof_stat_unforced_errors')}{' '}
                       {Math.round((loadoutStats.matchModifiers.errorReductionFactor - 1) * 100)}%
                     </span>
                   </div>
 
                   <div className="flex flex-col">
-                    <span className="text-[9px] text-slate-400 uppercase font-bold">Defense</span>
+                    <span className="text-[10px] text-slate-200 uppercase font-bold">Defense</span>
                     <div className="flex items-end gap-2 mt-1">
                       <span className="text-xl font-black text-white leading-none">{loadoutStats.stats.defense}</span>
                       {renderStatDiff(loadoutStats.diffs.defense)}
                     </div>
-                    <span className="text-[8px] text-slate-500 mt-1">
+                    <span className="text-[9px] text-slate-300 mt-1">
                       {t('prof_stat_block_save')}{' '}
                       {loadoutStats.matchModifiers.defenseSaveBonus >= 0 ? '+' : ''}
                       {Math.round(loadoutStats.matchModifiers.defenseSaveBonus * 100)}%
@@ -1170,12 +1169,12 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
                   </div>
 
                   <div className="flex flex-col">
-                    <span className="text-[9px] text-slate-400 uppercase font-bold">Agility</span>
+                    <span className="text-[10px] text-slate-200 uppercase font-bold">Agility</span>
                     <div className="flex items-end gap-2 mt-1">
                       <span className="text-xl font-black text-white leading-none">{loadoutStats.stats.agility}</span>
                       {renderStatDiff(loadoutStats.diffs.agility)}
                     </div>
-                    <span className="text-[8px] text-slate-500 mt-1">
+                    <span className="text-[9px] text-slate-300 mt-1">
                       {t('prof_stat_stamina_drain')}{' '}
                       {Math.round((loadoutStats.matchModifiers.staminaDrainMultiplier - 1) * 100)}%
                     </span>
@@ -1183,9 +1182,9 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
                 </div>
               </div>
 
-              <div className="mt-5 pt-3 border-t border-slate-800/80 text-[9px] text-slate-400 flex items-center justify-between">
+              <div className="mt-5 pt-3 border-t border-slate-800/80 text-[9px] text-slate-200 flex items-center justify-between">
                 <span>{t('prof_setup_active_hint')}</span>
-                <span className="text-emerald-400 font-black uppercase">{t('prof_active_badge')}</span>
+                <span className="text-emerald-300 font-black uppercase">{t('prof_active_badge')}</span>
               </div>
             </div>
           </div>
@@ -1198,14 +1197,14 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
       <div className="w-full bg-[#030611]/80 border border-slate-800/80 rounded-xl p-5 shadow-lg mt-2 flex flex-col gap-4">
         <div className="flex flex-col sm:flex-row justify-between items-center gap-4">
           <div className="flex flex-col text-center sm:text-left">
-            <h3 className="text-[10px] font-black tracking-widest text-slate-400 uppercase">
+            <h3 className="text-[10px] font-black tracking-widest text-cyan-300 uppercase">
               {t('prof_audio_title')}
             </h3>
-            <span className="text-[9px] text-slate-600 font-bold mt-1">{t('prof_audio_sub')}</span>
+            <span className="text-[10px] text-slate-300 font-semibold mt-1">{t('prof_audio_sub')}</span>
           </div>
           <div className="flex flex-wrap justify-center sm:justify-start items-center gap-5 sm:gap-6">
             <div className="flex items-center gap-3">
-              <span className="text-[10px] font-black text-slate-300 uppercase tracking-widest">
+              <span className="text-[10px] font-black text-slate-200 uppercase tracking-widest">
                 {t('prof_sfx')}
               </span>
               <button
@@ -1223,7 +1222,7 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
               </button>
             </div>
             <div className="flex items-center gap-3">
-              <span className="text-[10px] font-black text-slate-300 uppercase tracking-widest">
+              <span className="text-[10px] font-black text-slate-200 uppercase tracking-widest">
                 {t('prof_music')}
               </span>
               <button
@@ -1241,7 +1240,7 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
               </button>
             </div>
             <div className="flex items-center gap-3">
-              <span className="text-[10px] font-black text-slate-300 uppercase tracking-widest">
+              <span className="text-[10px] font-black text-slate-200 uppercase tracking-widest">
                 {t('prof_vibration')}
               </span>
               <button
@@ -1259,7 +1258,7 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
               </button>
             </div>
             <div className="flex items-center gap-3">
-              <span className="text-[10px] font-black text-slate-300 uppercase tracking-widest">
+              <span className="text-[10px] font-black text-slate-200 uppercase tracking-widest">
                 {t('prof_texts')}
               </span>
               <button
@@ -1277,7 +1276,7 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
               </button>
             </div>
             <div className="flex items-center gap-3">
-              <span className="text-[10px] font-black text-slate-300 uppercase tracking-widest">
+              <span className="text-[10px] font-black text-slate-200 uppercase tracking-widest">
                 {t('prof_names')}
               </span>
               <button
@@ -1299,7 +1298,7 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
 
         {/* SPRACH-UMSCHALTER (DE / EN / ES) */}
         <div className="flex flex-col sm:flex-row justify-between items-center gap-3 pt-3 border-t border-slate-800/80">
-          <span className="text-[10px] font-black tracking-widest text-cyan-400 uppercase">
+          <span className="text-[10px] font-black tracking-widest text-cyan-300 uppercase">
             {t('prof_lang_label')}
           </span>
           <div className="flex bg-[#050b18] p-1 rounded-xl border border-slate-800 gap-1">
@@ -1316,7 +1315,7 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
                 className={`px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-wider transition-all ${
                   lang === l.code
                     ? 'bg-cyan-600 text-white shadow-[0_0_10px_rgba(6,182,212,0.4)]'
-                    : 'text-slate-400 hover:text-white'
+                    : 'text-slate-300 hover:text-white'
                 }`}
               >
                 {l.label}
@@ -1331,14 +1330,14 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
       {/* ========================================= */}
       <div className="w-full bg-[#030611]/80 border border-slate-800/80 rounded-xl p-5 shadow-lg mt-2 flex flex-col sm:flex-row justify-between items-center gap-4">
         <div className="flex flex-col text-center sm:text-left">
-          <h3 className="text-[10px] font-black tracking-widest text-emerald-400 uppercase">
+          <h3 className="text-[10px] font-black tracking-widest text-emerald-300 uppercase">
             {t('prof_mech_title')}
           </h3>
-          <span className="text-[9px] text-slate-600 font-bold mt-1">{t('prof_mech_sub')}</span>
+          <span className="text-[10px] text-slate-300 font-semibold mt-1">{t('prof_mech_sub')}</span>
         </div>
         <div className="flex flex-wrap justify-center sm:justify-start items-center gap-5 sm:gap-6">
           <div className="flex items-center gap-3">
-            <span className="text-[10px] font-black text-slate-300 uppercase tracking-widest">
+            <span className="text-[10px] font-black text-slate-200 uppercase tracking-widest">
               {t('prof_stamina')}
             </span>
             <button
@@ -1356,7 +1355,7 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
             </button>
           </div>
           <div className="flex items-center gap-3">
-            <span className="text-[10px] font-black text-amber-400 uppercase tracking-widest">
+            <span className="text-[10px] font-black text-amber-300 uppercase tracking-widest">
               {t('prof_perf_mode')}
             </span>
             <button
@@ -1384,7 +1383,7 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
           <div className="flex flex-col sm:flex-row justify-between items-center gap-4">
             <div className="flex flex-col text-center sm:text-left">
               <div className="flex items-center justify-center sm:justify-start gap-2 flex-wrap">
-                <h3 className="text-[10px] font-black tracking-widest text-pink-400 uppercase">
+                <h3 className="text-[10px] font-black tracking-widest text-pink-300 uppercase">
                   Admin Test-Steuerung &amp; Zentrale
                 </h3>
                 <span
@@ -1397,7 +1396,7 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
                   {OPEN_ACCESS_MODE ? 'Open Access: AN' : 'Freemium: AN'}
                 </span>
               </div>
-              <span className="text-[9px] text-slate-400 font-bold mt-1">
+              <span className="text-[10px] text-slate-300 font-semibold mt-1">
                 Eigenen Free/Pro-Status live testen &amp; Admin-Zentrale öffnen
               </span>
             </div>
@@ -1406,7 +1405,7 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
               <div className="flex items-center gap-2.5 bg-slate-900/80 px-3 py-2 rounded-lg border border-slate-800">
                 <span
                   className={`text-[10px] font-black uppercase tracking-widest ${
-                    isProUser ? 'text-pink-400' : 'text-slate-500'
+                    isProUser ? 'text-pink-300' : 'text-slate-300'
                   }`}
                 >
                   {isProUser ? 'Pro Aktiv' : 'Free'}
@@ -1430,7 +1429,7 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
 
               <button
                 onClick={() => setShowAdminModal(!showAdminModal)}
-                className="px-4 py-2.5 bg-purple-600/20 hover:bg-purple-600 text-purple-300 hover:text-white border border-purple-500/50 rounded-lg text-[10px] font-black uppercase tracking-widest transition-all"
+                className="px-4 py-2.5 bg-purple-600/20 hover:bg-purple-600 text-purple-200 hover:text-white border border-purple-500/50 rounded-lg text-[10px] font-black uppercase tracking-widest transition-all"
               >
                 {showAdminModal ? 'Zentrale schließen' : 'Admin-Zentrale öffnen'}
               </button>
@@ -1451,10 +1450,10 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
       <div className="w-full bg-[#030611]/80 border border-red-950/50 rounded-xl p-5 shadow-lg mt-2 flex flex-col gap-4">
         <div className="flex flex-col sm:flex-row justify-between items-center gap-4">
           <div className="flex flex-col text-center sm:text-left">
-            <h3 className="text-[10px] font-black tracking-widest text-red-400 uppercase">
+            <h3 className="text-[10px] font-black tracking-widest text-red-300 uppercase">
               {t('prof_account_title')}
             </h3>
-            <span className="text-[9px] text-slate-600 font-bold mt-1">{t('prof_account_sub')}</span>
+            <span className="text-[10px] text-slate-300 font-semibold mt-1">{t('prof_account_sub')}</span>
           </div>
 
           <div className="flex flex-wrap justify-center items-center gap-2.5 shrink-0">
@@ -1462,7 +1461,7 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
               href="https://tac-padel-api-server.vercel.app/privacy.html"
               target="_blank"
               rel="noopener noreferrer"
-              className="px-4 py-2.5 bg-slate-900/80 hover:bg-slate-800 border border-slate-700/60 rounded-lg text-[10px] font-black text-slate-300 hover:text-cyan-400 uppercase tracking-widest transition-all"
+              className="px-4 py-2.5 bg-slate-900/80 hover:bg-slate-800 border border-slate-700/80 rounded-lg text-[10px] font-black text-slate-200 hover:text-cyan-300 uppercase tracking-widest transition-all"
             >
               {t('prof_privacy_link')}
             </a>
@@ -1470,7 +1469,7 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
             {!showDeleteConfirm && (
               <button
                 onClick={() => setShowDeleteConfirm(true)}
-                className="px-4 py-2.5 bg-red-950/30 hover:bg-red-900/40 border border-red-500/30 rounded-lg text-[10px] font-black text-red-400 uppercase tracking-widest transition-all"
+                className="px-4 py-2.5 bg-red-950/30 hover:bg-red-900/40 border border-red-500/40 rounded-lg text-[10px] font-black text-red-300 uppercase tracking-widest transition-all"
               >
                 {t('prof_delete_btn')}
               </button>
@@ -1486,7 +1485,7 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
               exit={{ opacity: 0, height: 0 }}
               className="bg-red-950/20 border border-red-500/40 rounded-lg p-4 flex flex-col gap-3 overflow-hidden"
             >
-              <p className="text-xs font-bold text-red-300 text-center sm:text-left leading-relaxed">
+              <p className="text-xs font-bold text-red-200 text-center sm:text-left leading-relaxed">
                 {t('prof_delete_warn_1')}{' '}
                 <span className="underline font-black text-white">{t('prof_delete_warn_bold')}</span>{' '}
                 {t('prof_delete_warn_2')}
@@ -1495,7 +1494,7 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
                 <button
                   onClick={() => setShowDeleteConfirm(false)}
                   disabled={isDeleting}
-                  className="px-4 py-2 bg-slate-800 hover:bg-slate-700 rounded-lg text-[10px] font-black text-slate-300 uppercase tracking-widest transition-colors"
+                  className="px-4 py-2 bg-slate-800 hover:bg-slate-700 rounded-lg text-[10px] font-black text-slate-200 uppercase tracking-widest transition-colors"
                 >
                   {t('prof_cancel')}
                 </button>
@@ -1514,7 +1513,7 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
 
       <button
         onClick={() => setActiveTab('home')}
-        className="text-[10px] text-slate-500 hover:text-slate-300 font-bold uppercase tracking-widest transition-colors mt-2"
+        className="text-[10px] text-slate-300 hover:text-white font-bold uppercase tracking-widest transition-colors mt-2"
       >
         {t('prof_back_menu')}
       </button>
