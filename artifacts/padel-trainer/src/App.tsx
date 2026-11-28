@@ -42,6 +42,8 @@ const SHOTS = ["LOB", "SMASH", "BANDEJA", "VIBORA", "VOLLEY", "BLOCK", "BAJADA",
 const TRAINER_SEQUENCE: Level[] = ["Schlag", "Schlagrichtung", "Laufrichtung", "Spielzug"];
 const CRASH_COURSE_STEPS: Level[] = ["Schlag", "Schlagrichtung", "Laufrichtung", "Spielzug"];
 const CRASH_COURSE_BONUS_POINTS = 1500;
+/** Verzögerung vor dem Result-Popup im Taktik-Trainer, damit Schlag-Animation & Ballflug voll sichtbar sind */
+const TRAINER_RESULT_DELAY_MS = 1900;
 
 type Tab = "home" | "trainer" | "game" | "board" | "taktik" | "basics" | "login" | "profile" | "playbook" | "coach";
 
@@ -688,6 +690,7 @@ export default function App(): React.JSX.Element {
   const [selectedZone, setSelectedZone] = useState<string | null>(null);
   const [selectedLaufZone, setSelectedLaufZone] = useState<string | null>(null);
   const [hasSubmitted, setHasSubmitted] = useState(false);
+  const [showTrainerResultOverlay, setShowTrainerResultOverlay] = useState(false);
   const [score, setScore] = useState(0);
   const [attempts, setAttempts] = useState<number>(0);
   const [showUnlockModal, setShowUnlockModal] = useState(false);
@@ -710,6 +713,20 @@ export default function App(): React.JSX.Element {
 
   const isGameUnlocked = Boolean(user) || crashCourseDone;
 
+  // Blendet das Auflösungs-Popup im Taktik-Trainer erst nach Schlag-Animation & Ballflug ein
+  useEffect(() => {
+    if (!hasSubmitted || gameOver) {
+      setShowTrainerResultOverlay(false);
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      setShowTrainerResultOverlay(true);
+    }, TRAINER_RESULT_DELAY_MS);
+
+    return () => clearTimeout(timer);
+  }, [hasSubmitted, gameOver]);
+
   // Startet gezieltes 10-Runden-Training aus dem TacPadel Coach (Trainer + Match kombiniert)
   const startWeaknessTraining = (
     pool: Scenario[],
@@ -725,6 +742,7 @@ export default function App(): React.JSX.Element {
     setSelectedZone(null);
     setSelectedLaufZone(null);
     setHasSubmitted(false);
+    setShowTrainerResultOverlay(false);
     setSavedTrainerScenarioToPb(false);
     setScore(0);
     setRoundsPlayed(0);
@@ -753,6 +771,7 @@ export default function App(): React.JSX.Element {
     setSelectedZone(null);
     setSelectedLaufZone(null);
     setHasSubmitted(false);
+    setShowTrainerResultOverlay(false);
     setSavedTrainerScenarioToPb(false);
     setScore(startStep);
     setRoundsPlayed(startStep);
@@ -893,6 +912,7 @@ export default function App(): React.JSX.Element {
     setSelectedZone(null);
     setSelectedLaufZone(null);
     setHasSubmitted(false);
+    setShowTrainerResultOverlay(false);
     setSavedTrainerScenarioToPb(false);
     setScore(0);
     setRoundsPlayed(0);
@@ -1604,6 +1624,7 @@ export default function App(): React.JSX.Element {
     }
 
     if (isFullyCorrect) {
+      setShowTrainerResultOverlay(false);
       setHasSubmitted(true);
       setFeedbackMsg(null);
 
@@ -1678,6 +1699,7 @@ export default function App(): React.JSX.Element {
 
         setFeedbackMsg(`${t("trainer_feedback_prefix")}${errors.join(t("trainer_err_and"))}.`);
       } else {
+        setShowTrainerResultOverlay(false);
         setHasSubmitted(true);
         setWrongPool((prev) => [...prev, currentScenarioIndex]);
         setRoundsPlayed((r) => r + 1);
@@ -1687,6 +1709,7 @@ export default function App(): React.JSX.Element {
 
   const nextRound = () => {
     setSavedTrainerScenarioToPb(false);
+    setShowTrainerResultOverlay(false);
 
     if (isCrashCourse) {
       const nextStep = crashCourseStep + 1;
@@ -1796,6 +1819,7 @@ export default function App(): React.JSX.Element {
     setSelectedZone(null);
     setSelectedLaufZone(null);
     setHasSubmitted(false);
+    setShowTrainerResultOverlay(false);
     setSavedTrainerScenarioToPb(false);
     setScore(0);
     setRoundsPlayed(0);
@@ -1826,6 +1850,7 @@ export default function App(): React.JSX.Element {
     setAttempts(0);
     setRoundsPlayed(0);
     setHasSubmitted(false);
+    setShowTrainerResultOverlay(false);
     setSavedTrainerScenarioToPb(false);
     setSelectedShot(null);
     setSelectedZone(null);
@@ -2194,6 +2219,7 @@ export default function App(): React.JSX.Element {
                       setSelectedZone(null);
                       setSelectedLaufZone(null);
                       setHasSubmitted(false);
+                      setShowTrainerResultOverlay(false);
                       setSavedTrainerScenarioToPb(false);
                       setScore(0);
                       setRoundsPlayed(0);
@@ -2619,26 +2645,27 @@ export default function App(): React.JSX.Element {
                   )}
                 </AnimatePresence>
 
-                {/* RESULT OVERLAY */}
+                {/* RESULT OVERLAY (Verzögert nach Animation & Ballflug + kompakt) */}
                 <AnimatePresence>
-                  {hasSubmitted && !gameOver && (
+                  {hasSubmitted && showTrainerResultOverlay && !gameOver && (
                     <motion.div
-                      initial={{ y: 100, opacity: 0 }}
+                      initial={{ y: 80, opacity: 0 }}
                       animate={{ y: 0, opacity: 1 }}
-                      exit={{ y: 100, opacity: 0 }}
-                      transition={{ type: "spring", stiffness: 200, damping: 25 }}
+                      exit={{ y: 80, opacity: 0 }}
+                      transition={{ type: "spring", stiffness: 240, damping: 26 }}
                       className={`fixed ${
                         typeof window !== "undefined" &&
                         window.innerWidth >= 740 &&
                         window.innerWidth <= 1100 &&
                         window.innerHeight >= 900
                           ? "bottom-28"
-                          : "bottom-24 lg:bottom-6"
-                      } left-4 right-4 lg:left-1/2 lg:-translate-x-1/2 lg:w-full lg:max-w-5xl z-50 bg-[#050b18]/95 backdrop-blur-xl border border-slate-700 p-4 sm:p-6 rounded-2xl shadow-[0_-10px_50px_rgba(0,0,0,0.9)]`}
+                          : "bottom-24 lg:bottom-5"
+                      } left-3 right-3 lg:left-1/2 lg:-translate-x-1/2 lg:w-full lg:max-w-3xl z-50 bg-[#050b18]/95 backdrop-blur-xl border border-slate-700/90 p-3 sm:p-4 rounded-2xl shadow-[0_-10px_40px_rgba(0,0,0,0.9)]`}
                     >
-                      <div className="flex flex-col md:flex-row gap-5 items-center justify-between">
-                        <div className="flex-1 text-center md:text-left flex flex-col gap-2">
-                          <h3 className={`text-xl font-black uppercase tracking-widest ${
+                      <div className="flex flex-col gap-2.5">
+                        {/* Kopfzeile: Status + kompakte Lösungs-Badges */}
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <h3 className={`text-sm sm:text-base font-black uppercase tracking-wider leading-tight ${
                             isFullyCorrect ? "text-emerald-400 drop-shadow-[0_0_8px_rgba(16,185,129,0.5)]" :
                             isPartiallyCorrect ? "text-amber-400" : "text-red-500"
                           }`}>
@@ -2652,35 +2679,38 @@ export default function App(): React.JSX.Element {
                               ? `${t("trainer_res_partial")}${isSimulation ? " (-20)" : ""}`
                               : `${t("trainer_res_wrong")}${isSimulation ? " (-20)" : ""}`}
                           </h3>
-                          <p className="text-slate-300 text-sm leading-relaxed max-w-3xl">
-                            {scenarioExplanation}
-                          </p>
 
-                          <div className="flex gap-2 flex-wrap justify-center md:justify-start mt-1">
-                            <span className="bg-[#030611] border border-slate-800 px-3 py-1.5 rounded-md text-[10px] font-bold text-slate-400 uppercase tracking-widest">
+                          <div className="flex gap-1.5 flex-wrap">
+                            <span className="bg-[#030611] border border-slate-800 px-2 py-0.5 rounded text-[9px] font-bold text-slate-400 uppercase tracking-wider">
                               {t("trainer_badge_shot")} <span className="text-white">{scenario.validShots.map(s => formatShotName(s, lang)).join(" / ")}</span>
                             </span>
                             {needsTarget && scenario.bestZones && (
-                              <span className="bg-[#030611] border border-slate-800 px-3 py-1.5 rounded-md text-[10px] font-bold text-slate-400 uppercase tracking-widest">
+                              <span className="bg-[#030611] border border-slate-800 px-2 py-0.5 rounded text-[9px] font-bold text-slate-400 uppercase tracking-wider">
                                 {t("trainer_badge_target")} <span className="text-white">{scenario.bestZones.join(", ")}</span>
                               </span>
                             )}
                             {needsRun && scenario.laufZone && (
-                              <span className="bg-[#030611] border border-slate-800 px-3 py-1.5 rounded-md text-[10px] font-bold text-slate-400 uppercase tracking-widest">
+                              <span className="bg-[#030611] border border-slate-800 px-2 py-0.5 rounded text-[9px] font-bold text-slate-400 uppercase tracking-wider">
                                 {t("trainer_badge_run")} <span className="text-white">{scenario.laufZone}</span>
                               </span>
                             )}
                           </div>
                         </div>
 
-                        <div className="flex flex-col sm:flex-row gap-2.5 w-full md:w-auto">
+                        {/* Kompakter Erklärungstext */}
+                        <p className="text-slate-300 text-xs sm:text-[13px] leading-snug max-h-20 overflow-y-auto custom-scrollbar">
+                          {scenarioExplanation}
+                        </p>
+
+                        {/* 3 kompakte Buttons nebeneinander: Playbook | Partner fragen | Nächste Aufgabe (rechts) */}
+                        <div className="grid grid-cols-3 gap-1.5 sm:gap-2 w-full pt-0.5">
                           <button
                             onClick={handleSaveTrainerScenarioToPlaybook}
                             disabled={savedTrainerScenarioToPb}
-                            className={`w-full sm:w-auto px-4 py-4 sm:py-5 font-black text-xs tracking-[0.12em] uppercase rounded-xl border transition-all whitespace-nowrap ${
+                            className={`px-2 py-2.5 font-black text-[9px] sm:text-[10px] tracking-wider uppercase rounded-lg border transition-all leading-tight text-center truncate ${
                               savedTrainerScenarioToPb
                                 ? "bg-emerald-950/60 border-emerald-500/50 text-emerald-300 cursor-default"
-                                : "bg-cyan-950/60 hover:bg-cyan-900/80 border-cyan-500/50 text-cyan-300 hover:scale-105 active:scale-95"
+                                : "bg-cyan-950/60 hover:bg-cyan-900/80 border-cyan-500/50 text-cyan-300 active:scale-95"
                             }`}
                           >
                             {savedTrainerScenarioToPb ? t("trainer_saved_pb_btn") : t("trainer_save_pb_btn")}
@@ -2695,14 +2725,14 @@ export default function App(): React.JSX.Element {
                                 userName: finalUserName,
                               })
                             }
-                            className="w-full sm:w-auto px-4 py-4 sm:py-5 bg-purple-950/60 hover:bg-purple-900/80 text-purple-300 border border-purple-500/50 font-black text-xs tracking-[0.12em] uppercase rounded-xl transition-transform hover:scale-105 active:scale-95 whitespace-nowrap"
+                            className="px-2 py-2.5 bg-purple-950/60 hover:bg-purple-900/80 text-purple-300 border border-purple-500/50 font-black text-[9px] sm:text-[10px] tracking-wider uppercase rounded-lg transition-all active:scale-95 leading-tight text-center truncate"
                           >
                             {t("share_ask_partner_btn")}
                           </button>
 
                           <button
                             onClick={nextRound}
-                            className="w-full md:w-auto px-8 py-4 sm:py-5 bg-white hover:bg-slate-200 text-black font-black text-xs tracking-[0.2em] uppercase rounded-xl shadow-[0_0_20px_rgba(255,255,255,0.2)] transition-transform hover:scale-105 active:scale-95 whitespace-nowrap"
+                            className="px-2 py-2.5 bg-white hover:bg-slate-200 text-black font-black text-[9px] sm:text-[10px] tracking-wider uppercase rounded-lg shadow-[0_0_15px_rgba(255,255,255,0.2)] transition-all active:scale-95 leading-tight text-center truncate"
                           >
                             {isCrashCourse && crashCourseStep + 1 >= CRASH_COURSE_STEPS.length
                               ? t("crashcourse_finish_btn")
