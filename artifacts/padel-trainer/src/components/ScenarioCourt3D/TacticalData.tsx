@@ -1,4 +1,4 @@
-import React, { Suspense, useMemo, useRef, useEffect, useState, memo } from "react";
+import React, { Suspense, useMemo, useRef, useEffect, useState, useCallback, memo } from "react";
 import * as THREE from "three";
 import { Plane, Html, QuadraticBezierLine, Ring, Edges, Text, useGLTF } from "@react-three/drei";
 import { useFrame } from "@react-three/fiber";
@@ -477,11 +477,13 @@ const Real3DPlayer = memo(function Real3DPlayer({
   partnerId,
   racketId = "racket_starter",
   baseRotationY = 0,
+  idleAction = "idle",
   shotAction,
   shotTriggerKey = 0,
   moveDelaySec = 0,
   moveSpeedMps = COURT_RUN_SPEED_MPS,
   snapImmediate = false,
+  onArrivedAtTarget,
   hidePlayerLabels,
 }: {
   position: THREE.Vector3;
@@ -495,20 +497,30 @@ const Real3DPlayer = memo(function Real3DPlayer({
   partnerId?: string | null;
   racketId?: string | null;
   baseRotationY?: number;
+  idleAction?: "idle" | "relaxed";
   shotAction?: PlayerAction | null;
   shotTriggerKey?: number;
   moveDelaySec?: number;
   moveSpeedMps?: number;
   snapImmediate?: boolean;
+  onArrivedAtTarget?: () => void;
   hidePlayerLabels?: boolean;
 }) {
   const groupRef = useRef<THREE.Group>(null);
   const modelYawRef = useRef<THREE.Group>(null);
   const targetPosRef = useRef(new THREE.Vector3(position.x, 0, position.z));
+  const prevTargetRef = useRef(new THREE.Vector3(position.x, 0, position.z));
   const isMovingRef = useRef(false);
   const shotHoldTimerRef = useRef(0);
   const moveDelayTimerRef = useRef(0);
   const activeShotRef = useRef<PlayerAction | null>(null);
+  const hasNotifiedArrivalRef = useRef(!snapImmediate);
+
+  // Zielposition synchron aktualisieren, damit useFrame keinen Frame lang gegen das alte Ziel prüft
+  targetPosRef.current.set(position.x, 0, position.z);
+  if (snapImmediate) {
+    hasNotifiedArrivalRef.current = false;
+  }
 
   const [isMoving, setIsMoving] = useState(false);
   const [activeShot, setActiveShot] = useState<PlayerAction | null>(null);
@@ -516,9 +528,10 @@ const Real3DPlayer = memo(function Real3DPlayer({
   useEffect(() => {
     if (snapImmediate && groupRef.current) {
       groupRef.current.position.set(position.x, 0, position.z);
-      targetPosRef.current.set(position.x, 0, position.z);
+      prevTargetRef.current.set(position.x, 0, position.z);
       moveDelayTimerRef.current = 0;
       isMovingRef.current = false;
+      hasNotifiedArrivalRef.current = false;
       setIsMoving(false);
       if (modelYawRef.current) {
         modelYawRef.current.rotation.y = baseRotationY;
@@ -526,9 +539,13 @@ const Real3DPlayer = memo(function Real3DPlayer({
       return;
     }
 
-    const prev = targetPosRef.current;
+    const prev = prevTargetRef.current;
     const movedTarget = Math.hypot(position.x - prev.x, position.z - prev.z) > 0.05;
-    targetPosRef.current.set(position.x, 0, position.z);
+    prevTargetRef.current.set(position.x, 0, position.z);
+
+    if (movedTarget) {
+      hasNotifiedArrivalRef.current = false;
+    }
 
     if (movedTarget && moveDelaySec > 0 && shotHoldTimerRef.current <= 0) {
       moveDelayTimerRef.current = moveDelaySec;
@@ -609,17 +626,26 @@ const Real3DPlayer = memo(function Real3DPlayer({
     }
 
     if (movingNow) {
+      hasNotifiedArrivalRef.current = false;
       const step = moveSpeedMps * safeDelta;
       if (dist <= step) {
         group.position.set(target.x, 0, target.z);
         isMovingRef.current = false;
         setIsMoving(false);
+        if (!snapImmediate && !hasNotifiedArrivalRef.current) {
+          hasNotifiedArrivalRef.current = true;
+          onArrivedAtTarget?.();
+        }
       } else {
         group.position.x += (dx / dist) * step;
         group.position.z += (dz / dist) * step;
       }
     } else {
       group.position.set(target.x, 0, target.z);
+      if (!snapImmediate && !hasNotifiedArrivalRef.current) {
+        hasNotifiedArrivalRef.current = true;
+        onArrivedAtTarget?.();
+      }
     }
 
     if (modelYawRef.current) {
@@ -632,7 +658,7 @@ const Real3DPlayer = memo(function Real3DPlayer({
     }
   });
 
-  const currentAction: PlayerAction = activeShot || (isMoving ? "walk" : "idle");
+  const currentAction: PlayerAction = activeShot || (isMoving ? "walk" : idleAction);
   const actionSpeed = activeShot
     ? SHOT_ANIMATION_SPEED
     : moveSpeedMps < COURT_RUN_SPEED_MPS
@@ -790,6 +816,19 @@ export default function TacticalData(
 ) {
   const currentUserName = props.playerName || props.userName || "DU";
   const { t } = useTranslation();
+
+  // Ball im Intro erst einblenden, sobald der Aufschläger (hitterId) seine Startposition erreicht hat
+  const [introBallReady, setIntroBallReady] = useState<boolean>(() => !props.isIntroLineup);
+
+  useEffect(() => {
+    if (props.isIntroLineup) {
+      setIntroBallReady(false);
+    }
+  }, [props.isIntroLineup]);
+
+  const handleHitterArrived = useCallback(() => {
+    setIntroBallReady(true);
+  }, []);
 
   const equippedSkinAsset = useMemo(
     () => resolveSkinAsset(props.skinId || getEquippedSkinId()),
@@ -998,6 +1037,8 @@ export default function TacticalData(
   const opp1MoveDelay = !props.isIntroActive && isPlayerShotInFlight && chasingOpp === "opp1" ? SHOT_IMPACT_DELAY_SEC : 0;
   const opp2MoveDelay = !props.isIntroActive && isPlayerShotInFlight && chasingOpp === "opp2" ? SHOT_IMPACT_DELAY_SEC : 0;
   const playerMoveSpeed = props.isIntroActive ? INTRO_WALK_SPEED_MPS : COURT_RUN_SPEED_MPS;
+  const playerIdleAction: "idle" | "relaxed" = props.isIntroLineup ? "relaxed" : "idle";
+  const showBall = props.hasSubmitted || (!props.isIntroLineup && introBallReady);
 
   const youPos = useMemo(() => getZoneCenter3D("left", activeYouZone), [activeYouZone]);
   const partnerPos = useMemo(() => getZoneCenter3D("left", activePartnerZone), [activePartnerZone]);
@@ -1110,10 +1151,12 @@ export default function TacticalData(
         label={getPlayerDisplayLabel("you")}
         isGlowing={!props.isIntroActive && props.activeChar === "you"}
         isHitter={!props.isIntroActive && props.hitterId === "you"}
+        idleAction={playerIdleAction}
         shotAction={shotTrigger.hitter === "you" ? shotTrigger.action : null}
         shotTriggerKey={shotTrigger.hitter === "you" ? shotTrigger.key : 0}
         moveSpeedMps={playerMoveSpeed}
         snapImmediate={Boolean(props.isIntroLineup)}
+        onArrivedAtTarget={props.hitterId === "you" ? handleHitterArrived : undefined}
         onClick={() => props.onPlayerClick && props.onPlayerClick("you")}
         disabled={isLocked || Boolean(props.isIntroActive)}
         hidePlayerLabels={props.hidePlayerLabels}
@@ -1129,10 +1172,12 @@ export default function TacticalData(
         label={getPlayerDisplayLabel("partner")}
         isGlowing={!props.isIntroActive && props.activeChar === "partner"}
         isHitter={!props.isIntroActive && props.hitterId === "partner"}
+        idleAction={playerIdleAction}
         shotAction={shotTrigger.hitter === "partner" ? shotTrigger.action : null}
         shotTriggerKey={shotTrigger.hitter === "partner" ? shotTrigger.key : 0}
         moveSpeedMps={playerMoveSpeed}
         snapImmediate={Boolean(props.isIntroLineup)}
+        onArrivedAtTarget={props.hitterId === "partner" ? handleHitterArrived : undefined}
         onClick={() => props.onPlayerClick && props.onPlayerClick("partner")}
         disabled={isLocked || Boolean(props.isIntroActive)}
         hidePlayerLabels={props.hidePlayerLabels}
@@ -1148,11 +1193,13 @@ export default function TacticalData(
         label={getPlayerDisplayLabel("opp1")}
         isGlowing={!props.isIntroActive && props.activeChar === "opp1"}
         isHitter={!props.isIntroActive && props.hitterId === "opp1"}
+        idleAction={playerIdleAction}
         shotAction={shotTrigger.hitter === "opp1" ? shotTrigger.action : null}
         shotTriggerKey={shotTrigger.hitter === "opp1" ? shotTrigger.key : 0}
         moveDelaySec={opp1MoveDelay}
         moveSpeedMps={playerMoveSpeed}
         snapImmediate={Boolean(props.isIntroLineup)}
+        onArrivedAtTarget={props.hitterId === "opp1" ? handleHitterArrived : undefined}
         hidePlayerLabels={props.hidePlayerLabels}
       />
 
@@ -1166,15 +1213,17 @@ export default function TacticalData(
         label={getPlayerDisplayLabel("opp2")}
         isGlowing={!props.isIntroActive && props.activeChar === "opp2"}
         isHitter={!props.isIntroActive && props.hitterId === "opp2"}
+        idleAction={playerIdleAction}
         shotAction={shotTrigger.hitter === "opp2" ? shotTrigger.action : null}
         shotTriggerKey={shotTrigger.hitter === "opp2" ? shotTrigger.key : 0}
         moveDelaySec={opp2MoveDelay}
         moveSpeedMps={playerMoveSpeed}
         snapImmediate={Boolean(props.isIntroLineup)}
+        onArrivedAtTarget={props.hitterId === "opp2" ? handleHitterArrived : undefined}
         hidePlayerLabels={props.hidePlayerLabels}
       />
 
-      {(() => {
+      {showBall && (() => {
         const startSide = props.positions.ball.side || "left";
         const targetSide = startSide === "left" ? "right" : "left";
 
