@@ -3,22 +3,12 @@ import { Capacitor } from "@capacitor/core";
 import { Share } from "@capacitor/share";
 import { Filesystem, Directory } from "@capacitor/filesystem";
 import TrajectoryView3D from "./TrajectoryView3D";
+import TacticsDrillView from "./TacticsDrillView";
 import type { Scenario as TrainerScenario } from "./Scenarios";
 import { useTranslation, formatShotName } from "../lib/i18n";
-import {
-  fetchCoachStats,
-  buildSmartWeaknessPool,
-  recordBoardDrill,
-} from "../lib/tacticStats";
+import { fetchCoachStats, buildSmartWeaknessPool } from "../lib/tacticStats";
 import { useEntitlements } from "../lib/entitlements";
-import {
-  STANDARD_DRILL_IDS,
-  StandardDrillId,
-  GeneratedDrill,
-  generateStandardDrill,
-  buildPlaybookDrill,
-  generateSmartDrillMeta,
-} from "../lib/drillGenerator";
+import { generateSmartDrillMeta } from "../lib/drillGenerator";
 import {
   DrillDepth,
   SavedPlay,
@@ -56,23 +46,9 @@ import {
 } from "../lib/tacticsMath";
 
 type BoardMode = "tactics" | "drill" | "studio" | "3d";
-type DrillCategory = "all" | "standard" | "playbook";
-
-type DrillSlot =
-  | { source: "standard"; id: StandardDrillId }
-  | { source: "playbook"; id: string; play: SavedPlay };
-
-interface DrillCheckResult {
-  scorePct: number;
-  passed: boolean;
-  checks: {
-    label: string;
-    ok: boolean;
-  }[];
-}
 
 // ==========================================
-// HAUPT-KOMPONENTE (2D, COACH-DRILL, STUDIO & 3D)
+// HAUPT-KOMPONENTE (2D, DRILL, STUDIO & 3D)
 // ==========================================
 export default function TacticsBoard() {
   const { lang, t } = useTranslation();
@@ -83,7 +59,13 @@ export default function TacticsBoard() {
   const [items, setItems] = useState<DraggableItem[]>(SCENARIOS.initial.items);
   const [activeId, setActiveId] = useState<string | null>(null);
 
-  const dragRef = useRef<{ id: string; ox: number; oy: number; gapY: number; partnerId: string | null } | null>(null);
+  const dragRef = useRef<{
+    id: string;
+    ox: number;
+    oy: number;
+    gapY: number;
+    partnerId: string | null;
+  } | null>(null);
   const [showTactics, setShowTactics] = useState(false);
 
   const [selectedScenarioKey, setSelectedScenarioKey] = useState("initial");
@@ -106,13 +88,6 @@ export default function TacticsBoard() {
 
   // --- COACH-SCHWÄCHEN-POOL FÜR 2D-VORLAGEN ---
   const [weaknessPool, setWeaknessPool] = useState<TrainerScenario[]>([]);
-
-  // --- COACH-DRILL TAB STATES (Dynamisch gemischte Standard- + eigene Playbook-Drills) ---
-  const [drillCategory, setDrillCategory] = useState<DrillCategory>("all");
-  const [activeDrillIdx, setActiveDrillIdx] = useState<number>(0);
-  const [drillVariantSeed, setDrillVariantSeed] = useState<number>(0);
-  const [drillResult, setDrillResult] = useState<DrillCheckResult | null>(null);
-  const [showDrillSolution, setShowDrillSolution] = useState<boolean>(false);
 
   // --- MULTI-STEP KEYFRAME ANIMATION (Exklusiv im Studio, inkl. Lob & Scheibe) ---
   const [keyframes, setKeyframes] = useState<BoardKeyframe[]>([]);
@@ -285,74 +260,7 @@ export default function TacticsBoard() {
     if (!entitlements.canAccessDrills && activeMode === "drill") {
       setActiveMode("tactics");
     }
-    if (!entitlements.canCreateCustomDrills && drillCategory === "playbook") {
-      setDrillCategory("all");
-    }
-  }, [
-    entitlements.canAccessStudio,
-    entitlements.canAccessDrills,
-    entitlements.canCreateCustomDrills,
-    activeMode,
-    drillCategory,
-  ]);
-
-  // --- DYNAMISCHE DRILL-SLOTS (Standard + eigene Playbook-Drills) ---
-  const playbookDrillEntries = useMemo(() => {
-    if (!entitlements.canCreateCustomDrills) return [];
-    return playbook.filter((p) => Boolean(p.isDrill));
-  }, [playbook, entitlements.canCreateCustomDrills]);
-
-  const drillSlots: DrillSlot[] = useMemo(() => {
-    const stdSlots: DrillSlot[] = STANDARD_DRILL_IDS.map((id) => ({
-      source: "standard",
-      id,
-    }));
-    const pbSlots: DrillSlot[] = playbookDrillEntries.map((play) => ({
-      source: "playbook",
-      id: `pb_${play.id}`,
-      play,
-    }));
-
-    if (!entitlements.canCreateCustomDrills) return stdSlots;
-    if (drillCategory === "standard") return stdSlots;
-    if (drillCategory === "playbook") return pbSlots;
-    return [...pbSlots, ...stdSlots];
-  }, [drillCategory, playbookDrillEntries, entitlements.canCreateCustomDrills]);
-
-  const safeDrillIdx =
-    drillSlots.length > 0 ? Math.min(activeDrillIdx, drillSlots.length - 1) : 0;
-
-  // Würfelt beim Öffnen, Wechseln oder Klick auf "🎲 Neue Variante" eine frische Variante
-  const activeDrill: GeneratedDrill | null = useMemo(() => {
-    if (!entitlements.canAccessDrills || activeMode !== "drill") return null;
-    const slot = drillSlots[safeDrillIdx];
-    if (!slot) return null;
-
-    if (slot.source === "standard") {
-      return generateStandardDrill(slot.id, lang);
-    }
-    return buildPlaybookDrill(slot.play, lang, { remix: drillVariantSeed > 0 });
-  }, [
-    entitlements.canAccessDrills,
-    activeMode,
-    drillSlots,
-    safeDrillIdx,
-    lang,
-    drillVariantSeed,
-  ]);
-
-  // Lädt die Startaufstellung automatisch, sobald ein neuer Drill oder eine neue Variante generiert wird
-  useEffect(() => {
-    if (activeMode === "drill" && activeDrill) {
-      setItems(cloneItems(activeDrill.startItems));
-      setDrillResult(null);
-      setShowDrillSolution(false);
-      setShowTactics(true);
-      setLoadedTrainerScenario(null);
-      setSelectedScenarioKey("custom");
-      setCustomTarget(null);
-    }
-  }, [activeMode, activeDrill]);
+  }, [entitlements.canAccessStudio, entitlements.canAccessDrills, activeMode]);
 
   // Im Studio startet die Analyse immer ausgeschaltet (erst per Button aktivierbar)
   useEffect(() => {
@@ -387,7 +295,14 @@ export default function TacticsBoard() {
         entitlements.hasAdvancedBoardOverlays ? customTarget : null,
         t
       ),
-    [items, effectiveFilters, selectedScenarioKey, customTarget, entitlements.hasAdvancedBoardOverlays, lang]
+    [
+      items,
+      effectiveFilters,
+      selectedScenarioKey,
+      customTarget,
+      entitlements.hasAdvancedBoardOverlays,
+      lang,
+    ]
   );
 
   const allDrawingsToRender = currentDraft ? [...drawings, currentDraft] : drawings;
@@ -760,7 +675,6 @@ export default function TacticsBoard() {
     [boardUserId, entitlements.maxPlaybookSlots]
   );
 
-  // Generiert Aufgabe, Erklärung & Zieltiefe automatisch aus dem aktuellen Studio-Spielzug
   const handleAutoFillDrillMeta = () => {
     const smart = generateSmartDrillMeta(
       {
@@ -850,10 +764,7 @@ export default function TacticsBoard() {
       replayContext: existing?.replayContext,
     };
 
-    const nextList = [
-      savedEntry,
-      ...playbook.filter((p) => p.id !== savedEntry.id),
-    ];
+    const nextList = [savedEntry, ...playbook.filter((p) => p.id !== savedEntry.id)];
 
     persistPlaybook(nextList);
     setPlayTitle(cleanTitle);
@@ -906,104 +817,6 @@ export default function TacticsBoard() {
         setFilters((prev) => ({ ...prev, showAttackArc: true }));
       }
     }
-  };
-
-  // --- COACH-DRILL NAVIGATION & PRÜFUNG ---
-  const handleSelectDrillCategory = (cat: DrillCategory) => {
-    setDrillCategory(cat);
-    setActiveDrillIdx(0);
-    setDrillVariantSeed(0);
-    setDrillResult(null);
-    setShowDrillSolution(false);
-  };
-
-  const handleStepDrill = (delta: number) => {
-    if (drillSlots.length === 0) return;
-    const nextIdx = (safeDrillIdx + delta + drillSlots.length) % drillSlots.length;
-    setActiveDrillIdx(nextIdx);
-    setDrillVariantSeed(0);
-    setDrillResult(null);
-    setShowDrillSolution(false);
-  };
-
-  const evaluateActiveDrill = () => {
-    if (!activeDrill) return;
-    const a1 = items.find((i) => i.id === "a1");
-    const a2 = items.find((i) => i.id === "a2");
-    const ball = items.find((i) => i.id === "ball");
-    if (!a1 || !a2 || !ball) return;
-
-    const lateralGap = Math.abs(a1.y - a2.y);
-    const depthGap = Math.abs(a1.x - a2.x);
-    let checks: { label: string; ok: boolean }[] = [];
-
-    if (activeDrill.solutionItems) {
-      const solA1 = activeDrill.solutionItems.find((i) => i.id === "a1");
-      const solA2 = activeDrill.solutionItems.find((i) => i.id === "a2");
-
-      const distA1 = solA1 ? Math.hypot(a1.x - solA1.x, a1.y - solA1.y) : 999;
-      const distA2 = solA2 ? Math.hypot(a2.x - solA2.x, a2.y - solA2.y) : 999;
-      const solLateralGap = solA1 && solA2 ? Math.abs(solA1.y - solA2.y) : 140;
-      const solDepthGap = solA1 && solA2 ? Math.abs(solA1.x - solA2.x) : 0;
-
-      const a1Ok = distA1 <= 65;
-      const a2Ok = distA2 <= 65;
-      const middleOk =
-        (lateralGap >= 85 && lateralGap <= 178) ||
-        Math.abs(lateralGap - solLateralGap) <= 50;
-      const parallelOk =
-        depthGap <= 78 || Math.abs(depthGap - solDepthGap) <= 50;
-
-      checks = [
-        { label: t("tb_drill_chk_a1_pos"), ok: a1Ok },
-        { label: t("tb_drill_chk_a2_pos"), ok: a2Ok },
-        { label: t("tb_drill_chk_middle"), ok: middleOk },
-        { label: t("tb_drill_chk_parallel"), ok: parallelOk },
-      ];
-    } else {
-      const avgX = (a1.x + a2.x) / 2;
-      const avgY = (a1.y + a2.y) / 2;
-      const cone = getDangerAngleCone(ball);
-
-      const middleOk = lateralGap >= 85 && lateralGap <= 178;
-      const parallelOk = depthGap <= 78;
-      const depthOk =
-        activeDrill.targetDepth === "back"
-          ? avgX <= 175
-          : activeDrill.targetDepth === "net"
-          ? avgX >= 245
-          : avgX >= 145 && avgX <= 260;
-      const angleOk = Math.abs(avgY - cone.bisectorY) <= 78;
-
-      const depthLabel =
-        activeDrill.targetDepth === "net"
-          ? t("tb_drill_chk_net")
-          : activeDrill.targetDepth === "mid"
-          ? t("tb_drill_chk_mid")
-          : t("tb_drill_chk_back");
-
-      checks = [
-        { label: t("tb_drill_chk_middle"), ok: middleOk },
-        { label: t("tb_drill_chk_parallel"), ok: parallelOk },
-        { label: depthLabel, ok: depthOk },
-        { label: t("tb_drill_chk_angle"), ok: angleOk },
-      ];
-    }
-
-    const passedCount = checks.filter((c) => c.ok).length;
-    const scorePct = Math.round((passedCount / checks.length) * 100);
-    const passed = passedCount >= 3;
-
-    setDrillResult({ scorePct, passed, checks });
-    if (activeDrill.solutionItems && !passed) {
-      setShowDrillSolution(true);
-    }
-
-    recordBoardDrill({
-      userId: boardUserId,
-      scorePct,
-      passed,
-    });
   };
 
   // === VISUELLE UMRECHNUNG FÜR VERTIKAL-TOUCH ===
@@ -1102,7 +915,7 @@ export default function TacticsBoard() {
   );
 
   const handleSvgDoubleClick = (e: React.MouseEvent) => {
-    if (!entitlements.hasAdvancedBoardOverlays || activeMode === "drill" || isPlaying) return;
+    if (!entitlements.hasAdvancedBoardOverlays || isPlaying) return;
     if (activeMode === "studio" && studioTool !== "move") return;
     const pt = getPoint(e);
     setCustomTarget({ x: pt.x, y: pt.y });
@@ -1115,12 +928,7 @@ export default function TacticsBoard() {
       return;
     }
 
-    if (
-      entitlements.hasAdvancedBoardOverlays &&
-      activeMode !== "drill" &&
-      !isPlaying &&
-      "touches" in e
-    ) {
+    if (entitlements.hasAdvancedBoardOverlays && !isPlaying && "touches" in e) {
       const now = Date.now();
       const DOUBLE_TAP_DELAY = 300;
       if (now - lastTapRef.current < DOUBLE_TAP_DELAY) {
@@ -1144,10 +952,6 @@ export default function TacticsBoard() {
         stopAnimation();
       }
 
-      if (activeMode === "drill" && !id.startsWith("a")) {
-        return;
-      }
-
       e.stopPropagation();
       if (e.cancelable) e.preventDefault();
       const pt = getPoint(e);
@@ -1161,13 +965,8 @@ export default function TacticsBoard() {
 
       dragRef.current = { id, ox: pt.x - item.x, oy: pt.y - item.y, gapY, partnerId };
       setActiveId(id);
-      if (activeMode !== "drill") {
-        setSelectedScenarioKey("custom");
-        setLoadedTrainerScenario(null);
-      } else {
-        setDrillResult(null);
-        setShowDrillSolution(false);
-      }
+      setSelectedScenarioKey("custom");
+      setLoadedTrainerScenario(null);
     },
     [
       items,
@@ -1202,11 +1001,10 @@ export default function TacticsBoard() {
         let minX = 16;
         let maxX = V_WIDTH - 16;
 
-        if (id === "ball" && effectiveFilters.showAttackArc && activeMode !== "drill") {
+        if (id === "ball" && effectiveFilters.showAttackArc) {
           const newX = Math.max(16, Math.min(V_WIDTH - 16, pt.x - ox));
           const newY = Math.max(16, Math.min(V_HEIGHT - 16, pt.y - oy));
           const ballRatio = Math.max(0, Math.min(1, newY / V_HEIGHT));
-
           const isTeamAAttacking = newX > netX;
 
           const pTeamA = prev.filter((i) => i.id.startsWith("a"));
@@ -1257,7 +1055,7 @@ export default function TacticsBoard() {
         let newX = Math.max(minX, Math.min(maxX, pt.x - ox));
         let newY = Math.max(16, Math.min(V_HEIGHT - 16, pt.y - oy));
 
-        if (effectiveFilters.showAttackArc && itemToMove.isPlayer && activeMode !== "drill") {
+        if (effectiveFilters.showAttackArc && itemToMove.isPlayer) {
           const ballItem = prev.find((i) => i.id === "ball");
           const isTeamAAttacking = ballItem ? ballItem.x > netX : false;
           const isTeamA = id.startsWith("a");
@@ -1299,7 +1097,6 @@ export default function TacticsBoard() {
       netX,
       t,
       entitlements.hasAdvancedBoardOverlays,
-      activeMode,
     ]
   );
 
@@ -1334,12 +1131,6 @@ export default function TacticsBoard() {
 
   const reset = () => {
     stopAnimation();
-    if (activeMode === "drill" && activeDrill) {
-      setItems(cloneItems(activeDrill.startItems));
-      setDrillResult(null);
-      setShowDrillSolution(false);
-      return;
-    }
     setLoadedTrainerScenario(null);
     setSelectedScenarioKey("initial");
     setCustomTarget(null);
@@ -1627,7 +1418,6 @@ export default function TacticsBoard() {
 
     ctx.restore();
 
-    // Free-Modus: TacPadel-Wasserzeichen; Pro-Modus: sauberer Titel-Balken
     if (!state.hasCleanVideoExport) {
       ctx.fillStyle = "rgba(4, 9, 20, 0.94)";
       ctx.fillRect(0, canvas.height - 48, canvas.width, 48);
@@ -1674,7 +1464,7 @@ export default function TacticsBoard() {
     return canvas;
   }, [netX, offsetX, t]);
 
-  // 📸 1. FOTO SNAPSHOT ERSTELLEN
+  // 1. FOTO SNAPSHOT ERSTELLEN
   const handleTakeSnapshot = () => {
     const canvas = drawBoardFrameSynchronously();
     if (!canvas) return;
@@ -1690,7 +1480,7 @@ export default function TacticsBoard() {
     }, "image/png");
   };
 
-  // 🔴 2. VIDEO-AUFNAHME (SHORTCLIP) MIT ECHTEN 30 FPS STARTEN / STOPPEN
+  // 2. VIDEO-AUFNAHME (SHORTCLIP) MIT 30 FPS STARTEN / STOPPEN
   const startVideoRecording = () => {
     const canvas = drawBoardFrameSynchronously();
     if (!canvas || typeof MediaRecorder === "undefined") {
@@ -1783,7 +1573,7 @@ export default function TacticsBoard() {
       reader.readAsDataURL(file);
     });
 
-  // 📲 3. NATIVES TEILEN (Capacitor Share + Filesystem für iOS/Android, Web-Fallback)
+  // 3. NATIVES TEILEN (Capacitor Share + Filesystem für iOS/Android, Web-Fallback)
   const handleNativeShare = async () => {
     if (!exportMedia || isSharing) return;
     setIsSharing(true);
@@ -1885,15 +1675,13 @@ export default function TacticsBoard() {
   const ballItem = items.find((i) => i.id === "ball");
   const angleCone = ballItem ? getDangerAngleCone(ballItem) : null;
 
-  const switchToStudioForNewDrill = () => {
+  const switchToStudioForNewDrill = useCallback(() => {
     stopAnimation();
     setShowTactics(false);
     setActiveMode("studio");
     setIsPlaybookOpen(true);
     setPlayAsDrill(entitlements.canCreateCustomDrills);
-    setDrillResult(null);
-    setShowDrillSolution(false);
-  };
+  }, [stopAnimation, entitlements.canCreateCustomDrills]);
 
   const tabCount =
     2 + (entitlements.canAccessDrills ? 1 : 0) + (entitlements.canAccessStudio ? 1 : 0);
@@ -1918,7 +1706,9 @@ export default function TacticsBoard() {
                   {t("tb_export_badge")}
                 </span>
                 <h3 className="text-base font-black text-white uppercase tracking-wider">
-                  {exportMedia.type === "video" ? t("tb_export_video_title") : t("tb_export_img_title")}
+                  {exportMedia.type === "video"
+                    ? t("tb_export_video_title")
+                    : t("tb_export_img_title")}
                 </h3>
               </div>
               <button
@@ -1979,8 +1769,6 @@ export default function TacticsBoard() {
               if (isRecording) stopVideoRecording();
               stopAnimation();
               setIsPlaybookOpen(false);
-              setDrillResult(null);
-              setShowDrillSolution(false);
               setActiveMode("tactics");
             }}
             className={`py-2 px-1.5 text-[9.5px] sm:text-xs font-black uppercase tracking-wider rounded-full transition-all truncate ${
@@ -2013,8 +1801,6 @@ export default function TacticsBoard() {
           {entitlements.canAccessStudio && (
             <button
               onClick={() => {
-                setDrillResult(null);
-                setShowDrillSolution(false);
                 setShowTactics(false);
                 setActiveMode("studio");
               }}
@@ -2033,8 +1819,6 @@ export default function TacticsBoard() {
               if (isRecording) stopVideoRecording();
               stopAnimation();
               setIsPlaybookOpen(false);
-              setDrillResult(null);
-              setShowDrillSolution(false);
               setActiveMode("3d");
             }}
             className={`py-2 px-1.5 text-[9.5px] sm:text-xs font-black uppercase tracking-wider rounded-full transition-all truncate ${
@@ -2051,6 +1835,14 @@ export default function TacticsBoard() {
       {/* --- RENDERN BASIEREND AUF DEM SCHALTER --- */}
       {activeMode === "3d" ? (
         <TrajectoryView3D />
+      ) : activeMode === "drill" && entitlements.canAccessDrills ? (
+        <TacticsDrillView
+          userId={boardUserId ?? null}
+          playbook={playbook}
+          canCreateCustomDrills={entitlements.canCreateCustomDrills}
+          hasAdvancedOverlays={entitlements.hasAdvancedBoardOverlays}
+          onCreateInStudio={switchToStudioForNewDrill}
+        />
       ) : (
         <>
           {/* ============================================================= */}
@@ -2345,7 +2137,6 @@ export default function TacticsBoard() {
                       </button>
                     </div>
 
-                    {/* Playbook -> Coach-Drill Option (inkl. Auto-Text-Generator) */}
                     {entitlements.canCreateCustomDrills && (
                       <div className="bg-[#030611] border border-slate-800 rounded-xl p-2.5 flex flex-col gap-2">
                         <div className="flex items-center justify-between gap-2">
@@ -2458,7 +2249,9 @@ export default function TacticsBoard() {
                           >
                             <div className="flex flex-col min-w-0">
                               <div className="flex items-center gap-1.5">
-                                <span className="text-xs font-bold text-white truncate">{play.title}</span>
+                                <span className="text-xs font-bold text-white truncate">
+                                  {play.title}
+                                </span>
                                 {play.isDrill && entitlements.canCreateCustomDrills && (
                                   <span className="text-[8px] font-black uppercase px-1.5 py-0.5 rounded bg-orange-500/20 border border-orange-500/40 text-orange-300 shrink-0">
                                     {t("tb_pb_drill_badge")}
@@ -2493,195 +2286,8 @@ export default function TacticsBoard() {
             </div>
           )}
 
-          {/* ============================================================= */}
-          {/* COACH-DRILL COCKPIT (EIGENER HAUPT-TAB + DYNAMISCHE VARIANTEN)*/}
-          {/* ============================================================= */}
-          {entitlements.canAccessDrills && activeMode === "drill" && (
-            <div className="w-full max-w-[600px] px-3 flex flex-col gap-2.5 animate-in fade-in">
-              {/* Kategorie-Auswahl: Alle | Standard | Playbook (bei Custom-Drills) */}
-              {entitlements.canCreateCustomDrills && (
-                <div className="bg-[#050b18] border border-slate-800 rounded-xl p-1 grid grid-cols-3 gap-1">
-                  {(
-                    [
-                      {
-                        id: "all" as DrillCategory,
-                        label: `${t("tb_drill_cat_all")} (${STANDARD_DRILL_IDS.length + playbookDrillEntries.length})`,
-                      },
-                      {
-                        id: "standard" as DrillCategory,
-                        label: `${t("tb_drill_cat_standard")} (${STANDARD_DRILL_IDS.length})`,
-                      },
-                      {
-                        id: "playbook" as DrillCategory,
-                        label: `${t("tb_drill_cat_playbook")} (${playbookDrillEntries.length})`,
-                      },
-                    ]
-                  ).map((cat) => (
-                    <button
-                      key={cat.id}
-                      onClick={() => handleSelectDrillCategory(cat.id)}
-                      className={`py-1.5 px-2 rounded-lg text-[10px] font-black uppercase tracking-wider transition-all truncate ${
-                        drillCategory === cat.id
-                          ? "bg-orange-500/25 border border-orange-400/70 text-orange-300"
-                          : "text-slate-400 hover:text-white border border-transparent"
-                      }`}
-                    >
-                      {cat.label}
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              {!activeDrill ? (
-                <div className="bg-[#050b18] border border-slate-800 rounded-2xl p-5 text-center flex flex-col items-center gap-3">
-                  <span className="text-3xl"></span>
-                  <h4 className="text-sm font-black text-white uppercase tracking-wider">
-                    {t("tb_drill_empty_pb_title")}
-                  </h4>
-                  <p className="text-xs text-slate-400 max-w-sm leading-relaxed">
-                    {t("tb_drill_empty_pb_desc")}
-                  </p>
-                  <button
-                    onClick={switchToStudioForNewDrill}
-                    className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-pink-600 to-purple-600 hover:from-pink-500 hover:to-purple-500 text-white font-black text-xs uppercase tracking-wider transition-all"
-                  >
-                    {t("tb_drill_create_in_studio")}
-                  </button>
-                </div>
-              ) : (
-                <div className="bg-[#050b18] border border-orange-500/50 rounded-2xl p-4 shadow-[0_0_25px_rgba(249,115,22,0.18)] flex flex-col gap-3">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <span
-                        className={`text-[9px] font-black uppercase tracking-[0.2em] block ${
-                          activeDrill.source === "playbook" ? "text-cyan-400" : "text-orange-400"
-                        }`}
-                      >
-                        {activeDrill.source === "playbook"
-                          ? t("tb_drill_custom_badge")
-                          : t("tb_drill_badge")}{" "}
-                        {safeDrillIdx + 1}/{drillSlots.length}
-                        {drillVariantSeed > 0 && ` • ${t("tb_drill_variant_label")} #${drillVariantSeed + 1}`}
-                      </span>
-                      <h4 className="text-sm sm:text-base font-black text-white truncate">
-                        {activeDrill.title}
-                      </h4>
-                    </div>
-
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        onClick={() => setDrillVariantSeed((s) => s + 1)}
-                        className="px-2.5 h-8 rounded-lg bg-cyan-950/60 hover:bg-cyan-600 border border-cyan-500/50 text-cyan-300 hover:text-white font-black text-[10px] uppercase tracking-wider transition-all whitespace-nowrap"
-                      >
-                        {t("tb_drill_shuffle_btn")}
-                      </button>
-
-                      {drillSlots.length > 1 && (
-                        <>
-                          <button
-                            onClick={() => handleStepDrill(-1)}
-                            className="w-8 h-8 rounded-lg bg-slate-900 border border-slate-700 text-slate-300 hover:text-white font-black text-xs"
-                          >
-                            ←
-                          </button>
-                          <button
-                            onClick={() => handleStepDrill(1)}
-                            className="w-8 h-8 rounded-lg bg-slate-900 border border-slate-700 text-slate-300 hover:text-white font-black text-xs"
-                          >
-                            →
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  </div>
-
-                  <p className="text-xs text-slate-300 leading-relaxed">{activeDrill.prompt}</p>
-
-                  {drillResult ? (
-                    <div className="bg-[#030611] border border-slate-800 rounded-xl p-3 flex flex-col gap-2.5">
-                      <div className="flex items-center justify-between">
-                        <span
-                          className={`text-xs font-black uppercase tracking-wider ${
-                            drillResult.passed ? "text-emerald-400" : "text-amber-400"
-                          }`}
-                        >
-                          {drillResult.passed ? t("tb_drill_passed") : t("tb_drill_failed")}
-                        </span>
-                        <span className="text-sm font-black text-white">{drillResult.scorePct}%</span>
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
-                        {drillResult.checks.map((c, idx) => (
-                          <div
-                            key={idx}
-                            className={`px-2.5 py-1.5 rounded-lg border font-bold ${
-                              c.ok
-                                ? "bg-emerald-950/40 border-emerald-500/40 text-emerald-300"
-                                : "bg-red-950/40 border-red-500/40 text-red-300"
-                            }`}
-                          >
-                            {c.ok ? "✓" : "✗"} {c.label}
-                          </div>
-                        ))}
-                      </div>
-
-                      <p className="text-[11px] text-slate-400 leading-snug pt-1 border-t border-slate-800/80">
-                        {activeDrill.explanation}
-                      </p>
-
-                      <div className="flex flex-wrap gap-2">
-                        {activeDrill.solutionItems && (
-                          <button
-                            onClick={() => setShowDrillSolution((prev) => !prev)}
-                            className={`px-3 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-wider border transition-all ${
-                              showDrillSolution
-                                ? "bg-emerald-500/20 border-emerald-400 text-emerald-300"
-                                : "bg-slate-900 border-slate-700 text-slate-300 hover:text-white"
-                            }`}
-                          >
-                            {showDrillSolution ? t("tb_drill_hide_sol") : t("tb_drill_show_sol")}
-                          </button>
-                        )}
-                        <button
-                          onClick={() => setDrillVariantSeed((s) => s + 1)}
-                          className="px-3 py-2.5 rounded-xl bg-cyan-950/60 hover:bg-cyan-600 border border-cyan-500/50 text-cyan-300 hover:text-white font-black text-[10px] uppercase tracking-wider transition-all"
-                        >
-                          {t("tb_drill_shuffle_btn")}
-                        </button>
-                        <button
-                          onClick={() => handleStepDrill(1)}
-                          className="flex-1 py-2.5 rounded-xl bg-gradient-to-r from-cyan-600 to-blue-600 text-white font-black text-[11px] uppercase tracking-wider"
-                        >
-                          {t("tb_drill_next_btn")}
-                        </button>
-                        {!drillResult.passed && (
-                          <button
-                            onClick={() => {
-                              setDrillResult(null);
-                              setShowDrillSolution(false);
-                            }}
-                            className="px-4 py-2.5 rounded-xl bg-slate-800 text-slate-200 font-black text-[11px] uppercase tracking-wider"
-                          >
-                            {t("tb_drill_retry_btn")}
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  ) : (
-                    <button
-                      onClick={evaluateActiveDrill}
-                      className="w-full py-2.5 rounded-xl bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-400 hover:to-amber-400 text-black font-black text-xs uppercase tracking-widest transition-all"
-                    >
-                      {t("tb_drill_check_btn")}
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* --- DARK-MODE SZENARIO- & FILTER-PANEL (NICHT IM DRILL-TAB) --- */}
-          {showTactics && activeMode !== "drill" && (
+          {/* --- DARK-MODE SZENARIO- & FILTER-PANEL --- */}
+          {showTactics && (
             <div className="w-full max-w-[600px] px-3 flex flex-col gap-3">
               <div className="p-3.5 sm:p-4 bg-[#050b18]/95 border border-slate-800 rounded-xl shadow-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
@@ -2712,7 +2318,7 @@ export default function TacticsBoard() {
                             value={`weakness_${sc.id}`}
                             className="bg-[#050b18] text-amber-300"
                           >
-                            #{sc.id} – {formatShotName(sc.validShots[0] || "DRIVE", lang)}
+                            🎯 #{sc.id} – {formatShotName(sc.validShots[0] || "DRIVE", lang)}
                           </option>
                         ))}
                       </optgroup>
@@ -2745,7 +2351,7 @@ export default function TacticsBoard() {
                   </p>
                   {loadedScenarioExpl && (
                     <p className="text-[11px] text-slate-400 leading-snug pt-1 border-t border-cyan-500/20">
-                       {loadedScenarioExpl}
+                      💡 {loadedScenarioExpl}
                     </p>
                   )}
                 </div>
@@ -2833,7 +2439,7 @@ export default function TacticsBoard() {
           )}
 
           {/* ============================================================= */}
-          {/* SPIELFELD SVG                                                 */}
+          {/* SPIELFELD SVG (2D-ANALYSE & STUDIO)                           */}
           {/* ============================================================= */}
           <div
             ref={containerRef}
@@ -2847,8 +2453,6 @@ export default function TacticsBoard() {
                   ? "border-red-500 shadow-[0_0_25px_rgba(239,68,68,0.5)]"
                   : isPlaying
                   ? "border-emerald-500/70 shadow-[0_0_20px_rgba(16,185,129,0.3)]"
-                  : activeMode === "drill"
-                  ? "border-orange-500/70 shadow-[0_0_20px_rgba(249,115,22,0.3)]"
                   : activeMode === "studio"
                   ? "border-pink-500/60"
                   : "border-[#111]"
@@ -2976,7 +2580,6 @@ export default function TacticsBoard() {
 
                 {showTactics && (
                   <>
-                    {/* GEFAHRENWINKEL-KEGEL + WINKELHALBIERENDE */}
                     {effectiveFilters.showAngleCone && angleCone && ballItem && (
                       <g style={{ pointerEvents: "none" }}>
                         <polygon
@@ -2998,7 +2601,7 @@ export default function TacticsBoard() {
                       </g>
                     )}
 
-                    {effectiveFilters.showAttackArc && activeMode !== "drill" && (
+                    {effectiveFilters.showAttackArc && (
                       <>
                         <path
                           d={`M ${getArcX(20, true)} 20 Q ${getControlPointX(true)} ${V_HEIGHT / 2} ${getArcX(V_HEIGHT - 20, true)} ${V_HEIGHT - 20}`}
@@ -3063,7 +2666,6 @@ export default function TacticsBoard() {
                         }
                       })()}
 
-                    {/* GUMMIBAND-LINIEN (INKL. TIEFEN-RISS-ERKENNUNG) */}
                     {effectiveFilters.showTeamLines &&
                       (() => {
                         const teamA = items.filter((i) => i.id.startsWith("a"));
@@ -3114,7 +2716,7 @@ export default function TacticsBoard() {
                       />
                     )}
 
-                    {analysis && effectiveFilters.showBallVector && activeMode !== "drill" && (
+                    {analysis && effectiveFilters.showBallVector && (
                       <>
                         <line
                           x1={items.find((i) => i.id === "ball")?.x || 0}
@@ -3135,7 +2737,6 @@ export default function TacticsBoard() {
 
                     {analysis &&
                       effectiveFilters.showMovements &&
-                      activeMode !== "drill" &&
                       items
                         .filter((item) => item.isPlayer)
                         .map((player) => {
@@ -3162,58 +2763,7 @@ export default function TacticsBoard() {
                   </>
                 )}
 
-                {/* MUSTERLÖSUNGS-OVERLAY FÜR PLAYBOOK-DRILLS (Ziel-Ringe für A1 & A2) */}
-                {entitlements.canAccessDrills &&
-                  activeMode === "drill" &&
-                  showDrillSolution &&
-                  activeDrill?.solutionItems && (
-                    <g style={{ pointerEvents: "none" }}>
-                      {["a1", "a2"].map((pid) => {
-                        const sol = activeDrill.solutionItems?.find((i) => i.id === pid);
-                        const cur = items.find((i) => i.id === pid);
-                        if (!sol) return null;
-                        return (
-                          <g key={`sol-${pid}`}>
-                            {cur && Math.hypot(sol.x - cur.x, sol.y - cur.y) > 20 && (
-                              <line
-                                x1={cur.x}
-                                y1={cur.y}
-                                x2={sol.x}
-                                y2={sol.y}
-                                stroke="#34d399"
-                                strokeWidth="3"
-                                strokeDasharray="6 4"
-                                opacity="0.75"
-                              />
-                            )}
-                            <circle
-                              cx={sol.x}
-                              cy={sol.y}
-                              r="22"
-                              fill="rgba(52, 211, 153, 0.2)"
-                              stroke="#34d399"
-                              strokeWidth="3"
-                              strokeDasharray="5 3"
-                            />
-                            <text
-                              x={sol.x}
-                              y={sol.y}
-                              transform={`rotate(90 ${sol.x} ${sol.y})`}
-                              textAnchor="middle"
-                              dominantBaseline="central"
-                              fill="#a7f3d0"
-                              fontSize="10"
-                              fontWeight="bold"
-                            >
-                              {sol.label}
-                            </text>
-                          </g>
-                        );
-                      })}
-                    </g>
-                  )}
-
-                {/* EINGEZEICHNETE TACTICAL STUDIO PFEILE & ZONEN (Gerade, Lob-Kurve, Scheibe & Zone) */}
+                {/* EINGEZEICHNETE TACTICAL STUDIO PFEILE & ZONEN */}
                 {entitlements.canAccessStudio &&
                   activeMode === "studio" &&
                   allDrawingsToRender.map((d) => {
@@ -3300,15 +2850,11 @@ export default function TacticsBoard() {
                   const baseR = item.isPlayer ? 16 : 10 * ballScale;
                   const r = isDragging ? baseR * 1.15 : baseR;
                   const isActivePlayer = showTactics && analysis && analysis.activePlayerId === item.id;
-                  const isDrillMovable = activeMode !== "drill" || item.id.startsWith("a");
 
                   return (
                     <g
                       key={item.id}
-                      style={{
-                        cursor: !isDrillMovable ? "default" : isDragging ? "grabbing" : "grab",
-                        opacity: !isDrillMovable ? 0.9 : 1,
-                      }}
+                      style={{ cursor: isDragging ? "grabbing" : "grab" }}
                       onMouseDown={(e) => onPointerDown(item.id, e)}
                       onTouchStart={(e) => onPointerDown(item.id, e)}
                     >
@@ -3333,7 +2879,7 @@ export default function TacticsBoard() {
                         cy={item.y}
                         r={r}
                         fill={item.color}
-                        stroke={isActivePlayer ? "#ffffff" : "white"}
+                        stroke="white"
                         strokeWidth={isActivePlayer ? 4 : 2}
                         filter={isDragging ? "url(#activeShadow)" : "url(#shadow)"}
                       />
@@ -3356,12 +2902,12 @@ export default function TacticsBoard() {
               </g>
             </svg>
 
-            {showTactics && analysis && activeMode !== "drill" && (
+            {showTactics && analysis && (
               <div
                 className={`mt-4 p-4 sm:p-5 rounded-2xl text-white shadow-2xl border w-full max-w-[600px] transition-all duration-300 ${analysis.color}`}
               >
                 <h3 className="text-base sm:text-lg font-black mb-1.5 flex items-center gap-2">
-                  <span className="text-lg sm:text-xl"></span> {analysis.title}
+                  <span className="text-lg sm:text-xl">📋</span> {analysis.title}
                 </h3>
                 <p className="text-xs sm:text-sm leading-relaxed font-medium text-slate-200">
                   {analysis.body}
@@ -3480,18 +3026,16 @@ export default function TacticsBoard() {
               {t("tb_btn_reset_pos")}
             </button>
 
-            {activeMode !== "drill" && (
-              <button
-                onClick={() => setShowTactics(!showTactics)}
-                className={`px-3 sm:px-4 py-2 text-xs sm:text-sm font-bold rounded-lg transition-all shadow-md ${
-                  showTactics
-                    ? "bg-indigo-600 text-white hover:bg-indigo-700"
-                    : "bg-slate-800 text-slate-200 border border-slate-700 hover:bg-slate-700"
-                }`}
-              >
-                {showTactics ? t("tb_btn_analysis_off") : t("tb_btn_analysis_on")}
-              </button>
-            )}
+            <button
+              onClick={() => setShowTactics(!showTactics)}
+              className={`px-3 sm:px-4 py-2 text-xs sm:text-sm font-bold rounded-lg transition-all shadow-md ${
+                showTactics
+                  ? "bg-indigo-600 text-white hover:bg-indigo-700"
+                  : "bg-slate-800 text-slate-200 border border-slate-700 hover:bg-slate-700"
+              }`}
+            >
+              {showTactics ? t("tb_btn_analysis_off") : t("tb_btn_analysis_on")}
+            </button>
           </div>
         </>
       )}
