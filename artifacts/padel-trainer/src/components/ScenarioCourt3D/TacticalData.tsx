@@ -34,16 +34,14 @@ export const OPP2_MODEL_URL = `${MODEL_BASE_PATH}/meshy_opp2.glb`;
 const COURT_PLAYER_SCALE = 1.25;
 /** Laufgeschwindigkeit auf dem Court in m/s (gleichmäßiger Sprint statt schnellem Lerp-Rutschen) */
 const COURT_RUN_SPEED_MPS = 5.0;
-/** Sprint-Geschwindigkeit nach dem Schlag zur neuen Laufposition (z. B. nach Aufschlag ans Netz) */
-const POST_SHOT_RUN_SPEED_MPS = 6.8;
+/** Ruhiges Einlaufen von B4/D4 auf die Startpositionen am Ende der Intro-Kamerafahrt */
+const INTRO_WALK_SPEED_MPS = 3.6;
 /** Treffpunkt-Verzögerung des Balls (Sekunden) passend zu SHOT_ANIMATION_SPEED = 2.0 */
 const SHOT_IMPACT_DELAY_SEC = 0.28;
 /** Kurzes Halten am Schlagpunkt bis kurz nach Treffpunkt, danach Loslaufen zur Zielzone */
 const SHOT_RUN_RELEASE_SEC = 0.34;
 const SHOT_ANIMATION_SPEED = 2.0;
 const WALK_ANIMATION_SPEED = 1.25;
-/** Schnellere Renn-Animation für den Sprint nach dem Schlag */
-const POST_SHOT_WALK_ANIMATION_SPEED = 1.85;
 
 function getZoneCenter3D(side: "left" | "right", zoneId: string): THREE.Vector3 {
   if (!zoneId || zoneId.length < 2) return new THREE.Vector3(0, 0, side === "left" ? 5 : -5);
@@ -482,7 +480,8 @@ const Real3DPlayer = memo(function Real3DPlayer({
   shotAction,
   shotTriggerKey = 0,
   moveDelaySec = 0,
-  isPostShotRun = false,
+  moveSpeedMps = COURT_RUN_SPEED_MPS,
+  snapImmediate = false,
   hidePlayerLabels,
 }: {
   position: THREE.Vector3;
@@ -499,7 +498,8 @@ const Real3DPlayer = memo(function Real3DPlayer({
   shotAction?: PlayerAction | null;
   shotTriggerKey?: number;
   moveDelaySec?: number;
-  isPostShotRun?: boolean;
+  moveSpeedMps?: number;
+  snapImmediate?: boolean;
   hidePlayerLabels?: boolean;
 }) {
   const groupRef = useRef<THREE.Group>(null);
@@ -514,6 +514,18 @@ const Real3DPlayer = memo(function Real3DPlayer({
   const [activeShot, setActiveShot] = useState<PlayerAction | null>(null);
 
   useEffect(() => {
+    if (snapImmediate && groupRef.current) {
+      groupRef.current.position.set(position.x, 0, position.z);
+      targetPosRef.current.set(position.x, 0, position.z);
+      moveDelayTimerRef.current = 0;
+      isMovingRef.current = false;
+      setIsMoving(false);
+      if (modelYawRef.current) {
+        modelYawRef.current.rotation.y = baseRotationY;
+      }
+      return;
+    }
+
     const prev = targetPosRef.current;
     const movedTarget = Math.hypot(position.x - prev.x, position.z - prev.z) > 0.05;
     targetPosRef.current.set(position.x, 0, position.z);
@@ -523,7 +535,7 @@ const Real3DPlayer = memo(function Real3DPlayer({
     } else if (moveDelaySec <= 0) {
       moveDelayTimerRef.current = 0;
     }
-  }, [position.x, position.z, moveDelaySec]);
+  }, [position.x, position.z, moveDelaySec, snapImmediate, baseRotationY]);
 
   useEffect(() => {
     if (groupRef.current) {
@@ -597,8 +609,7 @@ const Real3DPlayer = memo(function Real3DPlayer({
     }
 
     if (movingNow) {
-      const runSpeed = isPostShotRun ? POST_SHOT_RUN_SPEED_MPS : COURT_RUN_SPEED_MPS;
-      const step = runSpeed * safeDelta;
+      const step = moveSpeedMps * safeDelta;
       if (dist <= step) {
         group.position.set(target.x, 0, target.z);
         isMovingRef.current = false;
@@ -624,8 +635,8 @@ const Real3DPlayer = memo(function Real3DPlayer({
   const currentAction: PlayerAction = activeShot || (isMoving ? "walk" : "idle");
   const actionSpeed = activeShot
     ? SHOT_ANIMATION_SPEED
-    : isPostShotRun
-    ? POST_SHOT_WALK_ANIMATION_SPEED
+    : moveSpeedMps < COURT_RUN_SPEED_MPS
+    ? 1.0
     : WALK_ANIMATION_SPEED;
 
   const isInteractive = onClick && !disabled;
@@ -773,6 +784,8 @@ export default function TacticalData(
     partnerId?: string | null;
     racketId?: string | null;
     skinId?: string | null;
+    isIntroLineup?: boolean;
+    isIntroActive?: boolean;
   }
 ) {
   const currentUserName = props.playerName || props.userName || "DU";
@@ -894,20 +907,37 @@ export default function TacticalData(
     }
   };
 
+  // --- 0. INTRO-AUFSTELLUNG AUF B4 & D4 (Seiten-treu, damit sich beim Zurücklaufen niemand kreuzt) ---
+  const introLineupZones = useMemo(() => {
+    const youStartX = getZoneCenter3D("left", props.positions.you).x;
+    const partnerStartX = getZoneCenter3D("left", props.positions.partner).x;
+    const opp1StartX = getZoneCenter3D("right", props.positions.opp1).x;
+    const opp2StartX = getZoneCenter3D("right", props.positions.opp2).x;
+
+    return {
+      you: youStartX <= partnerStartX ? "B4" : "D4",
+      partner: youStartX <= partnerStartX ? "D4" : "B4",
+      opp1: opp1StartX <= opp2StartX ? "B4" : "D4",
+      opp2: opp1StartX <= opp2StartX ? "D4" : "B4",
+    };
+  }, [props.positions.you, props.positions.partner, props.positions.opp1, props.positions.opp2]);
+
   // --- 1. EIGENES TEAM: Sofortiges Loslaufen beim Klick während des Gegner-Balls ---
   const shouldMoveToSelectedRun = Boolean(
     props.isTimerActive || (props.isAiActive && props.hasSubmitted)
   );
 
-  const activeYouZone =
-    shouldMoveToSelectedRun && props.selectedLaufZone
-      ? props.selectedLaufZone
-      : props.positions.you;
+  const activeYouZone = props.isIntroLineup
+    ? introLineupZones.you
+    : shouldMoveToSelectedRun && props.selectedLaufZone
+    ? props.selectedLaufZone
+    : props.positions.you;
 
-  const activePartnerZone =
-    shouldMoveToSelectedRun && props.selectedPartnerZone
-      ? props.selectedPartnerZone
-      : props.positions.partner;
+  const activePartnerZone = props.isIntroLineup
+    ? introLineupZones.partner
+    : shouldMoveToSelectedRun && props.selectedPartnerZone
+    ? props.selectedPartnerZone
+    : props.positions.partner;
 
   // --- 2. GEGNER: Laufen dem Ball entgegen, außer der Punkt ist direkt entschieden (Winner/Fehler) ---
   const isPointDecided = Boolean(
@@ -953,15 +983,21 @@ export default function TacticalData(
       )
     : null;
 
-  const activeOpp1Zone = chasingOpp === "opp1" && oppChaseZone ? oppChaseZone : props.positions.opp1;
-  const activeOpp2Zone = chasingOpp === "opp2" && oppChaseZone ? oppChaseZone : props.positions.opp2;
+  const activeOpp1Zone = props.isIntroLineup
+    ? introLineupZones.opp1
+    : chasingOpp === "opp1" && oppChaseZone
+    ? oppChaseZone
+    : props.positions.opp1;
 
-  const opp1MoveDelay = isPlayerShotInFlight && chasingOpp === "opp1" ? SHOT_IMPACT_DELAY_SEC : 0;
-  const opp2MoveDelay = isPlayerShotInFlight && chasingOpp === "opp2" ? SHOT_IMPACT_DELAY_SEC : 0;
+  const activeOpp2Zone = props.isIntroLineup
+    ? introLineupZones.opp2
+    : chasingOpp === "opp2" && oppChaseZone
+    ? oppChaseZone
+    : props.positions.opp2;
 
-  // Beschleunigter Sprint ausschließlich nach eigenem Schlag zur neuen Laufposition
-  const isTeamPostShotRun = Boolean(!props.isAiActive && props.hasSubmitted);
-  const isOppPostShotRun = Boolean(props.isAiActive && props.hasSubmitted);
+  const opp1MoveDelay = !props.isIntroActive && isPlayerShotInFlight && chasingOpp === "opp1" ? SHOT_IMPACT_DELAY_SEC : 0;
+  const opp2MoveDelay = !props.isIntroActive && isPlayerShotInFlight && chasingOpp === "opp2" ? SHOT_IMPACT_DELAY_SEC : 0;
+  const playerMoveSpeed = props.isIntroActive ? INTRO_WALK_SPEED_MPS : COURT_RUN_SPEED_MPS;
 
   const youPos = useMemo(() => getZoneCenter3D("left", activeYouZone), [activeYouZone]);
   const partnerPos = useMemo(() => getZoneCenter3D("left", activePartnerZone), [activePartnerZone]);
@@ -1072,13 +1108,14 @@ export default function TacticalData(
         position={youPos}
         type="DU"
         label={getPlayerDisplayLabel("you")}
-        isGlowing={props.activeChar === "you"}
-        isHitter={props.hitterId === "you"}
+        isGlowing={!props.isIntroActive && props.activeChar === "you"}
+        isHitter={!props.isIntroActive && props.hitterId === "you"}
         shotAction={shotTrigger.hitter === "you" ? shotTrigger.action : null}
         shotTriggerKey={shotTrigger.hitter === "you" ? shotTrigger.key : 0}
-        isPostShotRun={isTeamPostShotRun}
+        moveSpeedMps={playerMoveSpeed}
+        snapImmediate={Boolean(props.isIntroLineup)}
         onClick={() => props.onPlayerClick && props.onPlayerClick("you")}
-        disabled={isLocked}
+        disabled={isLocked || Boolean(props.isIntroActive)}
         hidePlayerLabels={props.hidePlayerLabels}
       />
 
@@ -1090,13 +1127,14 @@ export default function TacticalData(
         position={partnerPos}
         type="PTNER"
         label={getPlayerDisplayLabel("partner")}
-        isGlowing={props.activeChar === "partner"}
-        isHitter={props.hitterId === "partner"}
+        isGlowing={!props.isIntroActive && props.activeChar === "partner"}
+        isHitter={!props.isIntroActive && props.hitterId === "partner"}
         shotAction={shotTrigger.hitter === "partner" ? shotTrigger.action : null}
         shotTriggerKey={shotTrigger.hitter === "partner" ? shotTrigger.key : 0}
-        isPostShotRun={isTeamPostShotRun}
+        moveSpeedMps={playerMoveSpeed}
+        snapImmediate={Boolean(props.isIntroLineup)}
         onClick={() => props.onPlayerClick && props.onPlayerClick("partner")}
-        disabled={isLocked}
+        disabled={isLocked || Boolean(props.isIntroActive)}
         hidePlayerLabels={props.hidePlayerLabels}
       />
 
@@ -1108,12 +1146,13 @@ export default function TacticalData(
         position={opp1Pos}
         type="GEG1"
         label={getPlayerDisplayLabel("opp1")}
-        isGlowing={props.activeChar === "opp1"}
-        isHitter={props.hitterId === "opp1"}
+        isGlowing={!props.isIntroActive && props.activeChar === "opp1"}
+        isHitter={!props.isIntroActive && props.hitterId === "opp1"}
         shotAction={shotTrigger.hitter === "opp1" ? shotTrigger.action : null}
         shotTriggerKey={shotTrigger.hitter === "opp1" ? shotTrigger.key : 0}
         moveDelaySec={opp1MoveDelay}
-        isPostShotRun={isOppPostShotRun}
+        moveSpeedMps={playerMoveSpeed}
+        snapImmediate={Boolean(props.isIntroLineup)}
         hidePlayerLabels={props.hidePlayerLabels}
       />
 
@@ -1125,12 +1164,13 @@ export default function TacticalData(
         position={opp2Pos}
         type="GEG2"
         label={getPlayerDisplayLabel("opp2")}
-        isGlowing={props.activeChar === "opp2"}
-        isHitter={props.hitterId === "opp2"}
+        isGlowing={!props.isIntroActive && props.activeChar === "opp2"}
+        isHitter={!props.isIntroActive && props.hitterId === "opp2"}
         shotAction={shotTrigger.hitter === "opp2" ? shotTrigger.action : null}
         shotTriggerKey={shotTrigger.hitter === "opp2" ? shotTrigger.key : 0}
         moveDelaySec={opp2MoveDelay}
-        isPostShotRun={isOppPostShotRun}
+        moveSpeedMps={playerMoveSpeed}
+        snapImmediate={Boolean(props.isIntroLineup)}
         hidePlayerLabels={props.hidePlayerLabels}
       />
 

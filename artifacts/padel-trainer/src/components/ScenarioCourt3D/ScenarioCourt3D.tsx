@@ -24,6 +24,8 @@ import { useTranslation } from "../../lib/i18n";
 // =========================================================
 const DEFAULT_CAM_POS = new THREE.Vector3(0, 15.0, 27.5);
 const DEFAULT_LOOK_AT = new THREE.Vector3(0, -0.5, -2);
+/** Zeitpunkt im Kamerapfad (0..1), ab dem die Spieler von B4/D4 zu ihren Startpositionen laufen */
+const INTRO_BREAK_LINEUP_PROGRESS = 0.68;
 
 // =========================================================
 // FELDKENNZEICHNUNGEN (Nur im Rookie-Modus < 2000 TS sichtbar)
@@ -129,9 +131,16 @@ const resolvePartnerNameFromId = (rawId?: string | null): string => {
 // =========================================================
 // 1. CINEMATIC INTRO KAMERA (Endet exakt auf DEFAULT_CAM_POS)
 // =========================================================
-function IntroCamera({ onFinished }: { onFinished: () => void }) {
+function IntroCamera({
+  onBreakLineup,
+  onFinished,
+}: {
+  onBreakLineup: () => void;
+  onFinished: () => void;
+}) {
   const progressRef = useRef(0);
   const finishedRef = useRef(false);
+  const brokenLineupRef = useRef(false);
   const delayTimer = useRef(0);
 
   const cameraPath = useMemo(() => new THREE.CatmullRomCurve3([
@@ -167,9 +176,18 @@ function IntroCamera({ onFinished }: { onFinished: () => void }) {
     const speed = 0.15;
     progressRef.current += safeDelta * speed;
 
+    if (progressRef.current >= INTRO_BREAK_LINEUP_PROGRESS && !brokenLineupRef.current) {
+      brokenLineupRef.current = true;
+      onBreakLineup();
+    }
+
     if (progressRef.current >= 1) {
       progressRef.current = 1;
       finishedRef.current = true;
+      if (!brokenLineupRef.current) {
+        brokenLineupRef.current = true;
+        onBreakLineup();
+      }
       state.camera.position.copy(DEFAULT_CAM_POS);
       state.camera.lookAt(DEFAULT_LOOK_AT);
       onFinished();
@@ -411,7 +429,8 @@ export interface Props {
 export default function ScenarioCourt3D(props: Props) {
   const { t } = useTranslation();
 
-  const [introFinished, setIntroFinished] = useState(false);
+  const [introFinished, setIntroFinished] = useState(() => !props.playIntro);
+  const [isIntroLineup, setIsIntroLineup] = useState(() => Boolean(props.playIntro));
   const [playerName, setPlayerName] = useState(() => t("guest_name"));
   const [equippedPartnerId, setEquippedPartnerId] = useState<string>(() =>
     resolvePartnerItem(props.partnerId || getEquippedPartnerId()).id
@@ -429,6 +448,7 @@ export default function ScenarioCourt3D(props: Props) {
 
   useEffect(() => {
     setIntroFinished(!props.playIntro);
+    setIsIntroLineup(Boolean(props.playIntro));
     if (!props.playIntro && props.onIntroFinished) {
       props.onIntroFinished();
     }
@@ -535,10 +555,14 @@ export default function ScenarioCourt3D(props: Props) {
 
             {/* 1. INTRO KAMERA */}
             {!introFinished && !props.gameOver && (
-              <IntroCamera onFinished={() => {
-                setIntroFinished(true);
-                if (props.onIntroFinished) props.onIntroFinished();
-              }} />
+              <IntroCamera
+                onBreakLineup={() => setIsIntroLineup(false)}
+                onFinished={() => {
+                  setIsIntroLineup(false);
+                  setIntroFinished(true);
+                  if (props.onIntroFinished) props.onIntroFinished();
+                }}
+              />
             )}
 
             {/* 2. SPIEL KAMERA */}
@@ -609,6 +633,8 @@ export default function ScenarioCourt3D(props: Props) {
               partnerName={partnerName}
               partnerId={equippedPartnerId}
               racketId={equippedRacketId}
+              isIntroLineup={isIntroLineup && !props.gameOver}
+              isIntroActive={!introFinished && !props.gameOver}
             />
           </Suspense>
         </Canvas>
