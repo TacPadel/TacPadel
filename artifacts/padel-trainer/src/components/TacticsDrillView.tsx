@@ -51,7 +51,6 @@ const SVG_VIEW_X = -60;
 const SVG_VIEW_Y = -60;
 const SVG_VIEW_W = 500;
 const SVG_VIEW_H = 880;
-const AUTO_NEXT_DELAY_MS = 2800;
 
 function isTargetOrComboTitle(title: string): boolean {
   const lower = title.toLowerCase();
@@ -82,7 +81,6 @@ export default function TacticsDrillView({
   const svgRef = useRef<SVGSVGElement>(null);
   const dragRef = useRef<{ id: string; ox: number; oy: number } | null>(null);
   const lastDrillKeyRef = useRef<string | null>(null);
-  const autoNextTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [category, setCategory] = useState<DrillCategory>("all");
   const [activeDrill, setActiveDrill] = useState<GeneratedDrill | null>(null);
@@ -90,17 +88,6 @@ export default function TacticsDrillView({
   const [activeId, setActiveId] = useState<string | null>(null);
   const [result, setResult] = useState<DrillEvaluationResult | null>(null);
   const [showSolution, setShowSolution] = useState<boolean>(false);
-  const [autoNextPending, setAutoNextPending] = useState<boolean>(false);
-
-  const clearAutoNext = useCallback(() => {
-    if (autoNextTimerRef.current) {
-      clearTimeout(autoNextTimerRef.current);
-      autoNextTimerRef.current = null;
-    }
-    setAutoNextPending(false);
-  }, []);
-
-  useEffect(() => () => clearAutoNext(), [clearAutoNext]);
 
   useEffect(() => {
     if (!canCreateCustomDrills && category === "playbook") {
@@ -132,7 +119,6 @@ export default function TacticsDrillView({
   }, [category, playbookDrills, canCreateCustomDrills]);
 
   const loadNextRandomDrill = useCallback(() => {
-    clearAutoNext();
     if (drillPool.length === 0) {
       setActiveDrill(null);
       setItems([]);
@@ -158,7 +144,7 @@ export default function TacticsDrillView({
     setItems(generated.startItems.map((i) => ({ ...i })));
     setResult(null);
     setShowSolution(false);
-  }, [drillPool, lang, clearAutoNext]);
+  }, [drillPool, lang]);
 
   // Nur starten, wenn noch kein Drill geladen ist oder Kategorie/Sprache gewechselt wurde
   const prevInitKeyRef = useRef<string>("");
@@ -178,7 +164,9 @@ export default function TacticsDrillView({
     const solBall = activeDrill.solutionItems?.find((i) => i.id === "ball");
     const startBall = activeDrill.startItems.find((i) => i.id === "ball");
     const ballMovedInSolution = Boolean(
-      solBall && startBall && Math.hypot(solBall.x - startBall.x, solBall.y - startBall.y) > 25
+      solBall &&
+        startBall &&
+        Math.hypot(solBall.x - startBall.x, solBall.y - startBall.y) > 25
     );
     return (
       ballMovedInSolution ||
@@ -232,7 +220,6 @@ export default function TacticsDrillView({
       if (pt.x <= netX + 12) return;
 
       if (e.cancelable) e.preventDefault();
-      clearAutoNext();
       setResult(null);
       setShowSolution(false);
 
@@ -247,7 +234,7 @@ export default function TacticsDrillView({
       dragRef.current = { id: "ball", ox: 0, oy: 0 };
       setActiveId("ball");
     },
-    [allowsBallMove, getPoint, netX, clearAutoNext]
+    [allowsBallMove, getPoint, netX]
   );
 
   const onItemPointerDown = useCallback(
@@ -256,7 +243,6 @@ export default function TacticsDrillView({
       e.stopPropagation();
       if (e.cancelable) e.preventDefault();
 
-      clearAutoNext();
       const pt = getPoint(e);
       const item = items.find((i) => i.id === id);
       if (!item) return;
@@ -266,7 +252,7 @@ export default function TacticsDrillView({
       setResult(null);
       setShowSolution(false);
     },
-    [isItemMovable, getPoint, items, clearAutoNext]
+    [isItemMovable, getPoint, items]
   );
 
   const onPointerMove = useCallback(
@@ -280,7 +266,7 @@ export default function TacticsDrillView({
       setItems((prev) =>
         prev.map((item) => {
           if (item.id !== id) return item;
-          const minX = id === "ball" && allowsBallMove ? netX + 14 : 16;
+          const minX = 16;
           const maxX = id.startsWith("a") ? netX - 15 : BOARD_V_WIDTH - 16;
           const newX = Math.max(minX, Math.min(maxX, pt.x - ox));
           const newY = Math.max(16, Math.min(BOARD_V_HEIGHT - 16, pt.y - oy));
@@ -288,7 +274,7 @@ export default function TacticsDrillView({
         })
       );
     },
-    [getPoint, netX, allowsBallMove]
+    [getPoint, netX]
   );
 
   const onPointerUp = useCallback(() => {
@@ -298,7 +284,6 @@ export default function TacticsDrillView({
 
   const handleEvaluate = () => {
     if (!activeDrill) return;
-    clearAutoNext();
 
     const a1 = items.find((i) => i.id === "a1");
     const a2 = items.find((i) => i.id === "a2");
@@ -391,14 +376,8 @@ export default function TacticsDrillView({
     const scorePct = Math.round((passedCount / Math.max(1, checks.length)) * 100);
 
     setResult({ passed, checks });
-
     if (!passed) {
       setShowSolution(true);
-    } else {
-      setAutoNextPending(true);
-      autoNextTimerRef.current = setTimeout(() => {
-        loadNextRandomDrill();
-      }, AUTO_NEXT_DELAY_MS);
     }
 
     recordBoardDrill({
@@ -410,7 +389,6 @@ export default function TacticsDrillView({
 
   const handleResetDrill = () => {
     if (!activeDrill) return;
-    clearAutoNext();
     setItems(activeDrill.startItems.map((i) => ({ ...i })));
     setResult(null);
     setShowSolution(false);
@@ -515,11 +493,6 @@ export default function TacticsDrillView({
                   >
                     {result.passed ? t("tb_drill_passed") : t("tb_drill_failed")}
                   </span>
-                  {autoNextPending && (
-                    <span className="text-[10px] font-bold text-cyan-300 animate-pulse">
-                      {tr("Nächster Drill startet…", "Next drill starting…", "Siguiente drill…")}
-                    </span>
-                  )}
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
@@ -544,10 +517,7 @@ export default function TacticsDrillView({
                 <div className="flex flex-wrap gap-2">
                   {(activeDrill.solutionItems || activeDrill.solutionDrawings) && (
                     <button
-                      onClick={() => {
-                        clearAutoNext();
-                        setShowSolution((prev) => !prev);
-                      }}
+                      onClick={() => setShowSolution((prev) => !prev)}
                       className={`px-3 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-wider border transition-all ${
                         showSolution
                           ? "bg-emerald-500/20 border-emerald-400 text-emerald-300"
@@ -555,15 +525,6 @@ export default function TacticsDrillView({
                       }`}
                     >
                       {showSolution ? t("tb_drill_hide_sol") : t("tb_drill_show_sol")}
-                    </button>
-                  )}
-
-                  {autoNextPending && (
-                    <button
-                      onClick={clearAutoNext}
-                      className="px-3 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 font-black text-[10px] uppercase tracking-wider"
-                    >
-                      {tr("Ansehen", "Inspect", "Revisar")}
                     </button>
                   )}
 
