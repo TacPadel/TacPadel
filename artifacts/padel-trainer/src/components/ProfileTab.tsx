@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback, Suspense } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { supabase } from '../lib/supabase';
 import { preloadEquippedRacket } from './RacketMesh';
@@ -32,6 +32,8 @@ import PlayerShow, { type ShotPreviewSignal } from './PlayerShow';
 import { preloadAnimatedPartner } from './AnimatedPadelPlayer';
 import AdminDashboard from './AdminDashboard';
 import InGameShopModal from './InGameShopModal';
+
+const VideoToBoardLab = React.lazy(() => import('./VideoToBoardLab'));
 
 // =========================================================
 // HILFSFUNKTION: Schwache / Ältere Geräte beim Start erkennen
@@ -245,6 +247,7 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
   const [staminaEnabled, setStaminaEnabled] = useState(() => localStorage.getItem('tacpadel_stamina') !== 'false');
 
   const [showAdminModal, setShowAdminModal] = useState(false);
+  const [showVideoLab, setShowVideoLab] = useState(false);
 
   const handleSelectSkin = useCallback((nextSkinId: string) => {
     const validId = saveEquippedSkinId(nextSkinId);
@@ -410,7 +413,7 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
         className={`text-[10px] font-black px-1.5 rounded ${
           diff > 0
             ? 'text-emerald-300 bg-emerald-900/40 border border-emerald-500/40'
-            : 'text-red-300 bg-red-900/40 border border-red-500/40'
+            : 'text-red-300 bg-red-900/40 border border-red-500/30'
         }`}
       >
         {diff > 0 ? '+' : ''}
@@ -1397,7 +1400,7 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
                 </span>
               </div>
               <span className="text-[10px] text-slate-300 font-semibold mt-1">
-                Eigenen Free/Pro-Status live testen &amp; Admin-Zentrale öffnen
+                Eigenen Free/Pro-Status live testen, Video-Lab &amp; Admin-Zentrale öffnen
               </span>
             </div>
 
@@ -1428,6 +1431,13 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
               </div>
 
               <button
+                onClick={() => setShowVideoLab(true)}
+                className="px-4 py-2.5 bg-cyan-600/20 hover:bg-cyan-600 text-cyan-200 hover:text-white border border-cyan-500/50 rounded-lg text-[10px] font-black uppercase tracking-widest transition-all"
+              >
+                Video → Board Lab
+              </button>
+
+              <button
                 onClick={() => setShowAdminModal(!showAdminModal)}
                 className="px-4 py-2.5 bg-purple-600/20 hover:bg-purple-600 text-purple-200 hover:text-white border border-purple-500/50 rounded-lg text-[10px] font-black uppercase tracking-widest transition-all"
               >
@@ -1440,6 +1450,26 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
             <div className="pt-2 border-t border-slate-800/80">
               <AdminDashboard onExit={() => setShowAdminModal(false)} initialTab="users" />
             </div>
+          )}
+
+          {showVideoLab && (
+            <Suspense
+              fallback={
+                <div className="fixed inset-0 z-[290] bg-black/85 flex items-center justify-center text-cyan-300 text-xs font-black uppercase tracking-widest">
+                  Lade Video-Lab...
+                </div>
+              }
+            >
+              <VideoToBoardLab
+                userId={user?.id || null}
+                maxPlaybookSlots={entitlements.maxPlaybookSlots}
+                onClose={() => setShowVideoLab(false)}
+                onSavedAndOpenStudio={() => {
+                  setShowVideoLab(false);
+                  setActiveTab('taktik');
+                }}
+              />
+            </Suspense>
           )}
         </div>
       )}
