@@ -33,6 +33,13 @@ import {
 type HubFilter = "all" | PlaybookSource | "drills";
 type ReplayPhase = "watching" | "solving" | "result";
 
+export interface InitialReplayPayload {
+  title: string;
+  context: ReplayContext;
+  sourcePlayId?: string;
+  isExternalShare?: boolean;
+}
+
 interface ActiveReplayState {
   title: string;
   context: ReplayContext;
@@ -52,7 +59,7 @@ interface ReplayEvalResult {
 interface PlaybookHubProps {
   userId?: string | null;
   tacScore?: number;
-  initialSharedReplay?: { title: string; context: ReplayContext } | null;
+  initialSharedReplay?: InitialReplayPayload | null;
   onClearSharedReplay?: () => void;
   onOpenInBoard: (playId: string) => void;
   onNavigateTab: (
@@ -132,6 +139,21 @@ export default function PlaybookHub({
   const showToast = (msg: string, ms: number = 2800) => {
     setToastMsg(msg);
     setTimeout(() => setToastMsg(null), ms);
+  };
+
+  // Öffnet einen Spielzug sauber im TacticsBoard Studio (bei Video-Spielzügen direkt mit Analyse)
+  const handleOpenPlayInStudio = (playId: string) => {
+    clearWatchTimers();
+    try {
+      if (playId.startsWith("video-play-")) {
+        sessionStorage.setItem("tacpadel_open_show_tactics", "1");
+      } else {
+        sessionStorage.removeItem("tacpadel_open_show_tactics");
+      }
+      sessionStorage.setItem("tacpadel_open_board_mode", "studio");
+    } catch {}
+    if (onClearSharedReplay) onClearSharedReplay();
+    onOpenInBoard(playId);
   };
 
   // Playbook laden & auf Updates hören
@@ -241,13 +263,16 @@ export default function PlaybookHub({
     setReplayPhase(hasSteps ? "watching" : "solving");
   };
 
-  // Eingehenden Share-Link (?play=<code> oder ?replay=...) sofort starten
+  // Eingehenden Share-Link (?play=<code>) ODER direkten Video-Lab-Start sofort öffnen
   useEffect(() => {
     if (initialSharedReplay) {
       openReplaySession({
         title: initialSharedReplay.title,
         context: initialSharedReplay.context,
-        isExternalShare: true,
+        sourcePlayId: initialSharedReplay.sourcePlayId,
+        isExternalShare:
+          initialSharedReplay.isExternalShare ??
+          !initialSharedReplay.sourcePlayId,
       });
     }
     return () => clearWatchTimers();
@@ -474,7 +499,7 @@ export default function PlaybookHub({
       if (Capacitor.isNativePlatform()) {
         await Share.share({
           title: `TacPadel – ${title}`,
-          text: `${shareText}\n${url}`,
+          text: shareText,
           url,
           dialogTitle: title,
         });
@@ -582,6 +607,7 @@ export default function PlaybookHub({
   const handleCreateNewInStudio = () => {
     try {
       sessionStorage.removeItem("tacpadel_open_play_id");
+      sessionStorage.removeItem("tacpadel_open_show_tactics");
       sessionStorage.setItem("tacpadel_open_board_mode", "studio");
     } catch {}
     onNavigateTab("board");
@@ -624,6 +650,7 @@ export default function PlaybookHub({
     const currentWatchStep = steps[watchStepIdx] || null;
     const isWatching = !isTrainerReplay && replayPhase === "watching" && currentWatchStep !== null;
     const isSolved = replayPhase === "result" && evalResult !== null;
+    const isVideoReplay = Boolean(activeReplay.sourcePlayId?.startsWith("video-play-"));
 
     const isWatchStepAi = Boolean(
       isWatching &&
@@ -780,6 +807,8 @@ export default function PlaybookHub({
             <span className="text-[9px] font-black uppercase tracking-[0.2em] text-cyan-400 block">
               {isTrainerReplay
                 ? tr("🧠 TAKTIK-TRAINER CHALLENGE", "🧠 TACTIC TRAINER CHALLENGE", "🧠 RETO ENTRENADOR TÁCTICO")
+                : isVideoReplay
+                ? tr("🎥 VIDEO-ANALYSE 3D-REPLAY", "🎥 VIDEO ANALYSIS 3D REPLAY", "🎥 REPLAY 3D DE VIDEO")
                 : activeReplay.isExternalShare
                 ? tr("🎾 GETEILTE 3D-CHALLENGE", "🎾 SHARED 3D CHALLENGE", "🎾 RETO 3D COMPARTIDO")
                 : tr("🎬 3D-PLAYBOOK REPLAY", "🎬 3D PLAYBOOK REPLAY", "🎬 REPLAY 3D PLAYBOOK")}
@@ -789,13 +818,22 @@ export default function PlaybookHub({
             </h2>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
             {!isTrainerReplay && steps.length > 0 && (
               <button
                 onClick={handleReplayWatchAgain}
                 className="px-2.5 py-2 rounded-lg bg-cyan-600/20 hover:bg-cyan-600 border border-cyan-500/50 text-cyan-300 hover:text-white text-[10px] font-black uppercase tracking-wider transition-all"
               >
                 🔁 {tr("Ballwechsel", "Watch Rally", "Ver punto")}
+              </button>
+            )}
+
+            {activeReplay.sourcePlayId && (
+              <button
+                onClick={() => handleOpenPlayInStudio(activeReplay.sourcePlayId!)}
+                className="px-2.5 py-2 rounded-lg bg-pink-600/20 hover:bg-pink-600 border border-pink-500/50 text-pink-300 hover:text-white text-[10px] font-black uppercase tracking-wider transition-all"
+              >
+                📋 {isVideoReplay ? tr("Studio + Analyse", "Studio + Analysis", "Estudio") : tr("Studio", "Studio", "Estudio")}
               </button>
             )}
 
@@ -1038,7 +1076,7 @@ export default function PlaybookHub({
               {evalResult.message}
             </p>
 
-            {/* Musterlösung (Trainer) oder Original-Zug (Match/Studio) erst nach Tipp aufdecken */}
+            {/* Musterlösung (Trainer) oder Original-Zug (Match/Studio/Video) erst nach Tipp aufdecken */}
             {isTrainerReplay && resolvedTrainerEval ? (
               <div className="bg-[#030611] border border-slate-800 rounded-xl p-3 flex flex-wrap gap-2">
                 <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">
@@ -1108,6 +1146,15 @@ export default function PlaybookHub({
                   className="py-3 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-cyan-300 font-black text-xs uppercase tracking-wider"
                 >
                   🔁 {tr("Ballwechsel", "Watch Rally", "Ver punto")}
+                </button>
+              )}
+
+              {activeReplay.sourcePlayId && (
+                <button
+                  onClick={() => handleOpenPlayInStudio(activeReplay.sourcePlayId!)}
+                  className="py-3 px-4 rounded-xl bg-pink-600/20 hover:bg-pink-600 border border-pink-500/50 text-pink-200 hover:text-white font-black text-xs uppercase tracking-wider transition-all"
+                >
+                  📋 {tr("Im Studio analysieren", "Open in Studio", "Abrir en Estudio")}
                 </button>
               )}
 
@@ -1253,10 +1300,10 @@ export default function PlaybookHub({
         {(
           [
             { id: "all", label: `${tr("Alle", "All", "Todo")} (${counts.all})` },
-            { id: "match", label: `(${counts.match})` },
-            { id: "trainer", label: `(${counts.trainer})` },
-            { id: "studio", label: `(${counts.studio})` },
-            { id: "drills", label: `(${counts.drills})` },
+            { id: "match", label: `Match (${counts.match})` },
+            { id: "trainer", label: `Trainer (${counts.trainer})` },
+            { id: "studio", label: `Studio (${counts.studio})` },
+            { id: "drills", label: `Drills (${counts.drills})` },
           ] as { id: HubFilter; label: string }[]
         ).map((tab) => (
           <button
@@ -1280,7 +1327,7 @@ export default function PlaybookHub({
         </div>
       ) : filteredPlays.length === 0 ? (
         <div className="bg-[#050b18]/90 border border-slate-800 rounded-2xl p-8 text-center flex flex-col items-center gap-3">
-          <span className="text-4xl"></span>
+          <span className="text-4xl">📘</span>
           <h3 className="text-sm font-black text-white uppercase tracking-wider">
             {tr("Noch keine Spielzüge hier", "No plays here yet", "Aún no hay jugadas aquí")}
           </h3>
@@ -1310,14 +1357,16 @@ export default function PlaybookHub({
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           {filteredPlays.map((play) => {
             const src = inferPlaySource(play);
+            const isVideoPlay = play.id.startsWith("video-play-");
             const ctx = extractReplayContext(play);
-            const stepCount = ctx.steps?.length || 0;
-            const srcBadge =
-              src === "match"
-                ? { text: "MATCH", cls: "bg-orange-500/20 border-orange-500/40 text-orange-300" }
-                : src === "trainer"
-                ? { text: "TRAINER", cls: "bg-cyan-500/20 border-cyan-500/40 text-cyan-300" }
-                : { text: "STUDIO", cls: "bg-pink-500/20 border-pink-500/40 text-pink-300" };
+            const stepCount = (ctx.steps?.length || 0) + (ctx.actualLastMove ? 1 : 0);
+            const srcBadge = isVideoPlay
+              ? { text: "VIDEO", cls: "bg-cyan-500/20 border-cyan-400/50 text-cyan-200" }
+              : src === "match"
+              ? { text: "MATCH", cls: "bg-orange-500/20 border-orange-500/40 text-orange-300" }
+              : src === "trainer"
+              ? { text: "TRAINER", cls: "bg-cyan-500/20 border-cyan-500/40 text-cyan-300" }
+              : { text: "STUDIO", cls: "bg-pink-500/20 border-pink-500/40 text-pink-300" };
 
             return (
               <div
@@ -1390,10 +1439,12 @@ export default function PlaybookHub({
                   </button>
 
                   <button
-                    onClick={() => onOpenInBoard(play.id)}
+                    onClick={() => handleOpenPlayInStudio(play.id)}
                     className="py-2 px-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 font-black text-[10px] uppercase tracking-wider transition-all"
                   >
-                    {tr("Studio-Board", "Studio Board", "Estudio")}
+                    {isVideoPlay
+                      ? tr("Studio + Analyse", "Studio + Analysis", "Estudio")
+                      : tr("Studio-Board", "Studio Board", "Estudio")}
                   </button>
 
                   {entitlements.canCreateCustomDrills && (

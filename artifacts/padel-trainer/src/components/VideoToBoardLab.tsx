@@ -1,9 +1,14 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from "react";
+import { Capacitor } from "@capacitor/core";
+import { Share } from "@capacitor/share";
 import {
   BOARD_V_WIDTH,
   BOARD_V_HEIGHT,
   PlaybookDraggableItem,
+  ReplayContext,
   upsertPlaybookEntry,
+  createSharedReplayLink,
+  extractReplayContext,
 } from "../lib/playbook";
 import { WIDE_GAP_THRESHOLD, DEPTH_GAP_THRESHOLD } from "../lib/tacticsMath";
 import {
@@ -24,7 +29,9 @@ import {
 import {
   AudioSensitivity,
   EstimatedShotType,
+  AudioHitCandidate,
   detectAudioHitCandidates,
+  findLastServeBeforeTime,
   buildIntervalFallbackTimestamps,
 } from "../lib/videoAudioAnalyzer";
 import {
@@ -46,7 +53,12 @@ interface VideoToBoardLabProps {
   maxPlaybookSlots?: number;
   onClose: () => void;
   onSavedAndOpenStudio: (playId: string) => void;
-  onSavedToPlaybook?: (playId: string) => void;
+  onSavedAndOpenPlaybookReplay?: (replay: {
+  title: string;
+  context: ReplayContext;
+  sourcePlayId?: string;
+  isExternalShare?: boolean;
+}) => void;
 }
 
 type EditTarget = "ball" | PlayerId;
@@ -117,7 +129,7 @@ export default function VideoToBoardLab({
   maxPlaybookSlots = 50,
   onClose,
   onSavedAndOpenStudio,
-  onSavedToPlaybook,
+  onSavedAndOpenPlaybookReplay,
 }: VideoToBoardLabProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const overlayRef = useRef<HTMLDivElement | null>(null);
@@ -134,9 +146,13 @@ export default function VideoToBoardLab({
   const [isVideoPlaying, setIsVideoPlaying] = useState<boolean>(false);
   const [codecWarning, setCodecWarning] = useState<string | null>(null);
 
-  // Clip-Einstellungen & Hallen-Filter
+  // Clip-Einstellungen, Aufschlag-Merker & Hallen-Filter
   const [clipStart, setClipStart] = useState<number>(0);
   const [clipEnd, setClipEnd] = useState<number>(12);
+  const [rememberedServeSec, setRememberedServeSec] = useState<number | null>(
+    null
+  );
+  const [serveDetectBanner, setServeDetectBanner] = useState<string>("");
   const [audioSensitivity, setAudioSensitivity] =
     useState<AudioSensitivity>("hall");
   const [strictHallFilter, setStrictHallFilter] = useState<boolean>(true);
@@ -170,6 +186,10 @@ export default function VideoToBoardLab({
   const [isCapturingMoment, setIsCapturingMoment] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [saveToast, setSaveToast] = useState<string | null>(null);
+
+  // Direktes Teilen des gesamten Punktes als 3D-Replay-Challenge
+  const [isSharingLink, setIsSharingLink] = useState<boolean>(false);
+  const [sharedPointUrl, setSharedPointUrl] = useState<string | null>(null);
 
   // Review & Live-Report
   const [frames, setFrames] = useState<AnalyzedVideoFrame[]>([]);
@@ -241,6 +261,9 @@ export default function VideoToBoardLab({
     setFrames([]);
     setRejectedNoisePeaks(0);
     setAnalysisModeInfo("");
+    setRememberedServeSec(null);
+    setServeDetectBanner("");
+    setSharedPointUrl(null);
     setPhase("setup");
     setErrorMsg(null);
     setSaveToast(null);
@@ -384,6 +407,15 @@ export default function VideoToBoardLab({
     }
   };
 
+  const handleRememberServeHere = () => {
+    const t = Number(Math.max(0, currentTime - 0.6).toFixed(1));
+    setRememberedServeSec(t);
+    setClipStart(t);
+    setServeDetectBanner(
+      `Aufschlag manuell gemerkt bei ${formatTime(t)} — nach dem Punkt einfach „1-Klick Punkt“ drücken.`
+    );
+  };
+
   const handleCalibrationClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (!showCalibrationEditor) return;
     const box = overlayRef.current?.getBoundingClientRect();
@@ -423,207 +455,339 @@ export default function VideoToBoardLab({
   }, []);
 
   // =========================================================================
-  // 1-KLICK AUTO-ANALYSE (AUDIO-SCHLÄGE + MEDIAPIPE + HALLEN-GEGENBEWEIS)
+  // GEMEINSAME ANALYSE-PIPELINE (AUDIO-KANDIDATEN ODER INTERVALL + MEDIAPIPE)
   // =========================================================================
-  const runOneClickAutoAnalysis = async () => {
+  const executeAnalysisRange = useCallback(
+    async (params: {
+      startSec: number;
+      endSec: number;
+      precomputedAudioHits?: AudioHitCandidate[] | null;
+      overrideBanner?: string;
+    }) => {
+      const video = videoRef.current;
+      if (!video || !videoFile || !calibration) {
+        setErrorMsg("Bitte zuerst ein Video laden und die Court-Kalibrierung prüfen.");
+        return;
+      }
+      if (video.videoWidth === 0) {
+        setErrorMsg("Videobild kann nicht gelesen werden (Codec prüfen).");
+        return;
+      }
+
+      if (!video.paused) video.pause();
+      const start = Math.max(0, Math.min(params.startSec, videoDuration));
+      const end = Math.max(start + 0.6, Math.min(params.endSec, videoDuration));
+
+      setClipStart(Number(start.toFixed(1)));
+      setClipEnd(Number(end.toFixed(1)));
+      setErrorMsg(null);
+      setSaveToast(null);
+      setSharedPointUrl(null);
+      if (params.overrideBanner !== undefined) {
+        setServeDetectBanner(params.overrideBanner);
+      }
+      setPhase("scanning");
+      setScanProgress(8);
+
+      try {
+        let usedAudio = false;
+        let fallbackReason: string | undefined;
+        let audioHits: AudioHitCandidate[] = [];
+
+        if (params.precomputedAudioHits && params.precomputedAudioHits.length >= 2) {
+          audioHits = params.precomputedAudioHits;
+          usedAudio = true;
+        } else {
+          setScanStatus(
+            "Analysiere Tonspur nach Padelschlägen (Bandpass + Hallen-Filter)..."
+          );
+          const audioRes = await detectAudioHitCandidates(videoFile, {
+            clipStart: start,
+            clipEnd: end,
+            sensitivity: audioSensitivity,
+            maxHits: 24,
+          });
+          if (!audioRes.usedFallback) {
+            audioHits = audioRes.hits;
+            usedAudio = true;
+          } else {
+            fallbackReason = audioRes.fallbackReason;
+          }
+        }
+
+        const candidates: Array<{
+          timeSec: number;
+          confidence: number;
+          estimatedShot: EstimatedShotType;
+          fromAudio: boolean;
+        }> = usedAudio
+          ? audioHits.map((h) => ({
+              timeSec: h.timeSec,
+              confidence: h.confidence,
+              estimatedShot: h.estimatedShot,
+              fromAudio: true,
+            }))
+          : buildIntervalFallbackTimestamps(start, end, 0.85, 18).map((ts) => ({
+              timeSec: ts,
+              confidence: 0.5,
+              estimatedShot: "arrow_ball",
+              fromAudio: false,
+            }));
+
+        const fallbackHintMap: Record<string, string> = {
+          file_too_large:
+            "Datei über 180 MB (GoPro-Schutz): Intervall-Scan + Bewegungsanalyse genutzt.",
+          no_audio_track: "Kein Ton im Video: Intervall-Scan + Bewegungsanalyse genutzt.",
+          decode_failed: "Audio-Codec nicht decodierbar: Intervall-Scan genutzt.",
+          too_few_hits:
+            "Zu wenige eindeutige Audio-Schläge: Intervall-Scan als Sicherheitsnetz genutzt.",
+        };
+
+        setScanProgress(16);
+        const detector = await ensureDetector();
+
+        const canvas = document.createElement("canvas");
+        const maxW = 640;
+        const scale = Math.min(1, maxW / (video.videoWidth || 640));
+        canvas.width = Math.max(160, Math.round((video.videoWidth || 640) * scale));
+        canvas.height = Math.max(90, Math.round((video.videoHeight || 360) * scale));
+        const ctx = canvas.getContext("2d", { willReadFrequently: true });
+        if (!ctx) throw new Error("Canvas-Kontext nicht verfügbar.");
+
+        const acceptedFrames: AnalyzedVideoFrame[] = [];
+        const fallbackBuffer: AnalyzedVideoFrame[] = [];
+        let prevPositions = createDefaultBoardPositions();
+        let lastHitterTeam: TeamSide | null = null;
+        let rejectedCount = 0;
+
+        for (let i = 0; i < candidates.length; i++) {
+          const cand = candidates[i];
+          setScanStatus(
+            cand.fromAudio
+              ? `Prüfe Schlag ${i + 1} / ${candidates.length} (${formatTime(cand.timeSec)})...`
+              : `Analysiere Szene ${i + 1} / ${candidates.length} (${formatTime(cand.timeSec)})...`
+          );
+          setScanProgress(
+            Math.min(95, 18 + Math.round(((i + 0.5) / candidates.length) * 77))
+          );
+
+          // A) Kurz vor dem Schlag für Bewegungs-Delta
+          let beforeData: ImageData | null = null;
+          if (cand.timeSec >= 0.12) {
+            await seekVideo(video, Math.max(0, cand.timeSec - 0.12));
+            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+            beforeData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+          }
+
+          // B) Exakter Schlag-Moment -> MediaPipe Personen-Erkennung + Snapshot
+          await seekVideo(video, cand.timeSec);
+          ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+          const detectionResult = detector.detect(canvas);
+          const snapshotUrl = canvas.toDataURL("image/jpeg", 0.72);
+
+          const tracked = trackFramePlayers(
+            detectionResult?.detections || [],
+            canvas.width,
+            canvas.height,
+            calibration,
+            prevPositions,
+            acceptedFrames.length === 0 && fallbackBuffer.length === 0
+          );
+
+          // C) Kurz nach dem Schlag für Bewegungs-Delta
+          let afterData: ImageData | null = null;
+          if (cand.timeSec + 0.1 <= videoDuration) {
+            await seekVideo(video, Math.min(videoDuration, cand.timeSec + 0.1));
+            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+            afterData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+          }
+
+          // D) Visueller Hallen-Gegenbeweis & automatische Schläger-Zuweisung
+          const verification = verifyHitAndPickHitter({
+            beforeFrame: beforeData,
+            afterFrame: afterData,
+            boxes: tracked.boxes,
+            audioConfidence: cand.confidence,
+            lastHitterTeam,
+            strictHallFilter: cand.fromAudio && strictHallFilter,
+          });
+
+          const hitterId = verification.bestHitterId;
+          const ballPos = getBallPositionForHitter(hitterId, tracked.positions);
+          const items = buildBoardItems(tracked.positions, ballPos);
+
+          const frameObj: AnalyzedVideoFrame = {
+            id: `vframe-${i}-${Date.now()}`,
+            timeSec: cand.timeSec,
+            snapshotUrl,
+            items,
+            hitterId,
+            shotType: cand.estimatedShot,
+            detectedCount: tracked.detectedCount,
+            audioConfidence: cand.confidence,
+            motionScore: verification.bestMotionScore,
+            verifiedByMotion: verification.reason === "strong_motion",
+          };
+
+          fallbackBuffer.push(frameObj);
+          prevPositions = tracked.positions;
+
+          if (cand.fromAudio && !verification.isLikelyOnCourtHit) {
+            rejectedCount++;
+            continue;
+          }
+
+          acceptedFrames.push(frameObj);
+          lastHitterTeam = hitterId.startsWith("a") ? "A" : "B";
+
+          await new Promise((r) => setTimeout(r, 8));
+        }
+
+        const finalRawFrames =
+          acceptedFrames.length >= 2 ? acceptedFrames : fallbackBuffer;
+
+        const refined = refineRallyBallAndShots(finalRawFrames);
+        setFrames(refined);
+        setRejectedNoisePeaks(acceptedFrames.length >= 2 ? rejectedCount : 0);
+
+        if (usedAudio) {
+          setAnalysisModeInfo(
+            acceptedFrames.length >= 2
+              ? `Hybrid-Analyse: ${refined.length} Schläge bestätigt${
+                  rejectedCount > 0
+                    ? ` (${rejectedCount} Nebenplatz-Geräusche ausgefiltert)`
+                    : ""
+                }`
+              : `Alle ${refined.length} Audio-Kandidaten übernommen (Bewegungs-Filter war zu streng).`
+          );
+        } else {
+          setAnalysisModeInfo(
+            fallbackHintMap[fallbackReason || "too_few_hits"] ||
+              "Intervall-Analyse abgeschlossen."
+          );
+        }
+
+        const initialReport = generateVideoTacticsReport(
+          refined,
+          acceptedFrames.length >= 2 ? rejectedCount : 0
+        );
+        setSelectedFrameIdx(initialReport.criticalFrameIndex);
+        setScanProgress(100);
+        setPhase("review");
+      } catch (err: any) {
+        console.error("VideoToBoardLab Auto-Analyse Fehler:", err);
+        setErrorMsg(
+          `Analyse fehlgeschlagen: ${err?.message || "MediaPipe konnte nicht geladen werden."}`
+        );
+        setPhase("setup");
+      }
+    },
+    [
+      videoFile,
+      calibration,
+      videoDuration,
+      audioSensitivity,
+      strictHallFilter,
+      ensureDetector,
+    ]
+  );
+
+  // =========================================================================
+  // 1-KLICK-BUTTON: RÜCKWÄRTS DEN LETZTEN AUFSCHLAG FINDEN → KOMPLETTER PUNKT
+  // =========================================================================
+  const runServeToPointOneClick = async () => {
     const video = videoRef.current;
     if (!video || !videoFile || !calibration) {
       setErrorMsg("Bitte zuerst ein Video laden und die Court-Kalibrierung prüfen.");
       return;
     }
-    if (video.videoWidth === 0) {
-      setErrorMsg("Videobild kann nicht gelesen werden (Codec prüfen).");
+
+    if (!video.paused) video.pause();
+
+    const pointEnd =
+      video.currentTime >= 1.5
+        ? Number(video.currentTime.toFixed(2))
+        : Number(Math.min(videoDuration, Math.max(clipEnd, 8)).toFixed(2));
+
+    // 1. Falls der Nutzer den Aufschlag manuell gemerkt hat und er vor dem Punktende liegt:
+    if (
+      rememberedServeSec !== null &&
+      rememberedServeSec < pointEnd - 0.8 &&
+      pointEnd - rememberedServeSec <= 75
+    ) {
+      const banner = `Gemerktes Aufschlag-Fenster genutzt: ${formatTime(
+        rememberedServeSec
+      )} → ${formatTime(pointEnd)} (${(pointEnd - rememberedServeSec).toFixed(1)}s)`;
+      await executeAnalysisRange({
+        startSec: rememberedServeSec,
+        endSec: pointEnd,
+        overrideBanner: banner,
+      });
       return;
     }
 
-    if (!video.paused) video.pause();
-    const start = Math.max(0, Math.min(clipStart, videoDuration));
-    const end = Math.max(start + 0.6, Math.min(clipEnd, videoDuration));
-
+    // 2. Automatische Rückwärts-Suche nach dem letzten Aufschlag vor `pointEnd`
     setErrorMsg(null);
-    setSaveToast(null);
     setPhase("scanning");
-    setScanProgress(5);
-    setScanStatus("Analysiere Tonspur nach Padelschlägen (Bandpass + Hallen-Filter)...");
+    setScanProgress(4);
+    setScanStatus(
+      `Suche letzten Aufschlag rückwärts ab ${formatTime(pointEnd)}...`
+    );
 
-    try {
-      // 1. Audio-Schlag-Kandidaten suchen
-      const audioRes = await detectAudioHitCandidates(videoFile, {
-        clipStart: start,
-        clipEnd: end,
-        sensitivity: audioSensitivity,
-        maxHits: 24,
-      });
+    const serveLookup = await findLastServeBeforeTime(videoFile, pointEnd, {
+      sensitivity: audioSensitivity,
+      maxLookbackSec: 55,
+      minPauseBeforeServeSec: 2.6,
+      leadInSec: 1.0,
+      fallbackDurationSec: 16,
+    });
 
-      const candidates: Array<{
-        timeSec: number;
-        confidence: number;
-        estimatedShot: EstimatedShotType;
-        fromAudio: boolean;
-      }> = !audioRes.usedFallback
-        ? audioRes.hits.map((h) => ({
-            timeSec: h.timeSec,
-            confidence: h.confidence,
-            estimatedShot: h.estimatedShot,
-            fromAudio: true,
-          }))
-        : buildIntervalFallbackTimestamps(start, end, 0.85, 18).map((ts) => ({
-            timeSec: ts,
-            confidence: 0.5,
-            estimatedShot: "arrow_ball",
-            fromAudio: false,
-          }));
-
-      const fallbackHintMap: Record<string, string> = {
-        file_too_large:
-          "Datei über 180 MB (GoPro-Schutz): Intervall-Scan + Bewegungsanalyse genutzt.",
-        no_audio_track: "Kein Ton im Video: Intervall-Scan + Bewegungsanalyse genutzt.",
-        decode_failed: "Audio-Codec nicht decodierbar: Intervall-Scan genutzt.",
-        too_few_hits:
-          "Zu wenige eindeutige Audio-Schläge: Intervall-Scan als Sicherheitsnetz genutzt.",
-      };
-
-      setScanProgress(15);
-      const detector = await ensureDetector();
-
-      // Canvas für MediaPipe & Motion-Check
-      const canvas = document.createElement("canvas");
-      const maxW = 640;
-      const scale = Math.min(1, maxW / (video.videoWidth || 640));
-      canvas.width = Math.max(160, Math.round((video.videoWidth || 640) * scale));
-      canvas.height = Math.max(90, Math.round((video.videoHeight || 360) * scale));
-      const ctx = canvas.getContext("2d", { willReadFrequently: true });
-      if (!ctx) throw new Error("Canvas-Kontext nicht verfügbar.");
-
-      const acceptedFrames: AnalyzedVideoFrame[] = [];
-      const fallbackBuffer: AnalyzedVideoFrame[] = [];
-      let prevPositions = createDefaultBoardPositions();
-      let lastHitterTeam: TeamSide | null = null;
-      let rejectedCount = 0;
-
-      for (let i = 0; i < candidates.length; i++) {
-        const cand = candidates[i];
-        setScanStatus(
-          cand.fromAudio
-            ? `Prüfe Schlag-Kandidat ${i + 1} / ${candidates.length} (${formatTime(cand.timeSec)})...`
-            : `Analysiere Szene ${i + 1} / ${candidates.length} (${formatTime(cand.timeSec)})...`
-        );
-        setScanProgress(
-          Math.min(95, 18 + Math.round(((i + 0.5) / candidates.length) * 77))
-        );
-
-        // A) Kurz vor dem Schlag für Bewegungs-Delta
-        let beforeData: ImageData | null = null;
-        if (cand.timeSec >= 0.12) {
-          await seekVideo(video, Math.max(0, cand.timeSec - 0.12));
-          ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-          beforeData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-        }
-
-        // B) Exakter Schlag-Moment -> MediaPipe Personen-Erkennung + Snapshot
-        await seekVideo(video, cand.timeSec);
-        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-        const detectionResult = detector.detect(canvas);
-        const snapshotUrl = canvas.toDataURL("image/jpeg", 0.72);
-
-        const tracked = trackFramePlayers(
-          detectionResult?.detections || [],
-          canvas.width,
-          canvas.height,
-          calibration,
-          prevPositions,
-          acceptedFrames.length === 0 && fallbackBuffer.length === 0
-        );
-
-        // C) Kurz nach dem Schlag für Bewegungs-Delta
-        let afterData: ImageData | null = null;
-        if (cand.timeSec + 0.1 <= videoDuration) {
-          await seekVideo(video, Math.min(videoDuration, cand.timeSec + 0.1));
-          ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-          afterData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-        }
-
-        // D) Visueller Hallen-Gegenbeweis & automatische Schläger-Zuweisung
-        const verification = verifyHitAndPickHitter({
-          beforeFrame: beforeData,
-          afterFrame: afterData,
-          boxes: tracked.boxes,
-          audioConfidence: cand.confidence,
-          lastHitterTeam,
-          strictHallFilter: cand.fromAudio && strictHallFilter,
-        });
-
-        const hitterId = verification.bestHitterId;
-        const ballPos = getBallPositionForHitter(hitterId, tracked.positions);
-        const items = buildBoardItems(tracked.positions, ballPos);
-
-        const frameObj: AnalyzedVideoFrame = {
-          id: `vframe-${i}-${Date.now()}`,
-          timeSec: cand.timeSec,
-          snapshotUrl,
-          items,
-          hitterId,
-          shotType: cand.estimatedShot,
-          detectedCount: tracked.detectedCount,
-          audioConfidence: cand.confidence,
-          motionScore: verification.bestMotionScore,
-          verifiedByMotion: verification.reason === "strong_motion",
-        };
-
-        fallbackBuffer.push(frameObj);
-        prevPositions = tracked.positions;
-
-        if (cand.fromAudio && !verification.isLikelyOnCourtHit) {
-          rejectedCount++;
-          continue;
-        }
-
-        acceptedFrames.push(frameObj);
-        lastHitterTeam = hitterId.startsWith("a") ? "A" : "B";
-
-        await new Promise((r) => setTimeout(r, 8));
-      }
-
-      // Sicherheitsnetz: Falls der Hallen-Filter fast alles weggeschnitten hat
-      const finalRawFrames =
-        acceptedFrames.length >= 2 ? acceptedFrames : fallbackBuffer;
-
-      const refined = refineRallyBallAndShots(finalRawFrames);
-      setFrames(refined);
-      setRejectedNoisePeaks(acceptedFrames.length >= 2 ? rejectedCount : 0);
-
-      if (!audioRes.usedFallback) {
-        setAnalysisModeInfo(
-          acceptedFrames.length >= 2
-            ? `Hybrid-Analyse: ${refined.length} Schläge bestätigt${
-                rejectedCount > 0
-                  ? ` (${rejectedCount} Nebenplatz-Geräusche ausgefiltert)`
-                  : ""
-              }`
-            : `Alle ${refined.length} Audio-Kandidaten übernommen (Bewegungs-Filter war zu streng).`
-        );
-      } else {
-        setAnalysisModeInfo(
-          fallbackHintMap[audioRes.fallbackReason || "too_few_hits"] ||
-            "Intervall-Analyse abgeschlossen."
-        );
-      }
-
-      // Direkt auf den kritischsten Fehler-Moment springen!
-      const initialReport = generateVideoTacticsReport(
-        refined,
-        acceptedFrames.length >= 2 ? rejectedCount : 0
-      );
-      setSelectedFrameIdx(initialReport.criticalFrameIndex);
-      setScanProgress(100);
-      setPhase("review");
-    } catch (err: any) {
-      console.error("VideoToBoardLab Auto-Analyse Fehler:", err);
-      setErrorMsg(
-        `Analyse fehlgeschlagen: ${err?.message || "MediaPipe konnte nicht geladen werden."}`
-      );
-      setPhase("setup");
+    let banner = "";
+    if (serveLookup.found && !serveLookup.usedFallback) {
+      const pauseText =
+        serveLookup.pauseGapBeforeServeSec !== null
+          ? ` (${serveLookup.pauseGapBeforeServeSec.toFixed(1)}s Pause davor)`
+          : "";
+      banner = `Aufschlag automatisch erkannt bei ${formatTime(
+        serveLookup.serveTimeSec
+      )}${pauseText} → Punktende ${formatTime(serveLookup.clipEndSec)}`;
+    } else if (serveLookup.fallbackReason === "file_too_large") {
+      banner = `Datei über 180 MB: letzte 16s analysiert (${formatTime(
+        serveLookup.clipStartSec
+      )} → ${formatTime(
+        serveLookup.clipEndSec
+      )}). Tipp: Bei GoPro-Dateien kurz „Aufschlag merken“ nutzen.`;
+    } else {
+      banner = `Kein eindeutiger Aufschlag im Hallen-Lärm erkannt — letzte ${Math.round(
+        serveLookup.clipEndSec - serveLookup.clipStartSec
+      )}s analysiert (${formatTime(serveLookup.clipStartSec)} → ${formatTime(
+        serveLookup.clipEndSec
+      )}).`;
     }
+
+    await executeAnalysisRange({
+      startSec: serveLookup.clipStartSec,
+      endSec: serveLookup.clipEndSec,
+      precomputedAudioHits:
+        serveLookup.found && serveLookup.detectedRallyHits.length >= 2
+          ? serveLookup.detectedRallyHits
+          : null,
+      overrideBanner: banner,
+    });
+  };
+
+  // Startzeit im Review schnell um ±2s verschieben und direkt neu analysieren
+  const handleShiftServeStart = async (deltaSec: number) => {
+    const nextStart = Number(
+      Math.max(0, Math.min(clipEnd - 1.0, clipStart + deltaSec)).toFixed(1)
+    );
+    await executeAnalysisRange({
+      startSec: nextStart,
+      endSec: clipEnd,
+      overrideBanner: `Aufschlag-Start nachjustiert: ${formatTime(
+        nextStart
+      )} → ${formatTime(clipEnd)}`,
+    });
   };
 
   // =========================================================================
@@ -819,13 +983,22 @@ export default function VideoToBoardLab({
   };
 
   // =========================================================================
-  // SPEICHERN INS PLAYBOOK (FÜR STUDIO & 3D-REPLAY)
+  // SPEICHERN INS PLAYBOOK → DIREKT STUDIO + ANALYSE ODER 3D-REPLAY STARTEN
   // =========================================================================
-  const persistAnalyzedPlay = (openInStudio: boolean) => {
+  const persistAnalyzedPlay = (target: "studio" | "playbook_replay") => {
     if (frames.length === 0) return;
 
     const savedPlay = buildSavedPlayFromVideoAnalysis(playTitle, frames, report);
-    const res = upsertPlaybookEntry(userId, savedPlay, maxPlaybookSlots);
+    const fullRallyCtx = extractReplayContext({
+      ...savedPlay,
+      replayContext: undefined,
+    });
+    const entryToSave = {
+      ...savedPlay,
+      replayContext: fullRallyCtx,
+    };
+
+    const res = upsertPlaybookEntry(userId, entryToSave, maxPlaybookSlots);
     if (!res.saved) {
       setErrorMsg(
         "Playbook-Limit erreicht — bitte erst einen alten Eintrag im Playbook löschen."
@@ -835,18 +1008,83 @@ export default function VideoToBoardLab({
 
     window.dispatchEvent(new Event("tacpadel-playbook-updated"));
 
-    if (openInStudio) {
+    if (target === "studio") {
       try {
-        sessionStorage.setItem("tacpadel_open_play_id", savedPlay.id);
+        sessionStorage.setItem("tacpadel_open_play_id", entryToSave.id);
         sessionStorage.setItem("tacpadel_open_board_mode", "studio");
+        sessionStorage.setItem("tacpadel_open_show_tactics", "1");
       } catch {}
-      onSavedAndOpenStudio(savedPlay.id);
+      onSavedAndOpenStudio(entryToSave.id);
     } else {
-      setSaveToast(
-        "Im Playbook gespeichert — bereit für 3D-Replay & Challenge-Link im Playbook Hub!"
-      );
-      onSavedToPlaybook?.(savedPlay.id);
-      setTimeout(() => setSaveToast(null), 3800);
+      onSavedAndOpenPlaybookReplay?.({
+  title: entryToSave.title,
+  context: fullRallyCtx,
+  sourcePlayId: entryToSave.id,
+  isExternalShare: false,
+});
+    }
+  };
+
+  const handleShareFullPointChallenge = async () => {
+    if (frames.length === 0 || isSharingLink) return;
+    setIsSharingLink(true);
+    setErrorMsg(null);
+
+    try {
+      const savedPlay = buildSavedPlayFromVideoAnalysis(playTitle, frames, report);
+      const fullRallyCtx = extractReplayContext({
+        ...savedPlay,
+        replayContext: undefined,
+      });
+
+      const baseUrl = Capacitor.isNativePlatform()
+        ? "https://tac-padel-api-server.vercel.app/"
+        : `${window.location.origin}${window.location.pathname}`;
+
+      const { url } = await createSharedReplayLink({
+        title: savedPlay.title,
+        context: fullRallyCtx,
+        userId,
+        baseUrl,
+      });
+
+      setSharedPointUrl(url);
+
+      const shareText = `Schau dir unseren Padel-Ballwechsel „${savedPlay.title}“ vom Aufschlag bis zum Punkt in 3D an:`;
+
+      if (Capacitor.isNativePlatform()) {
+        await Share.share({
+          title: savedPlay.title,
+          text: shareText,
+          url,
+          dialogTitle: "Punkt teilen",
+        });
+      } else if (typeof navigator !== "undefined" && navigator.share) {
+        try {
+          await navigator.share({
+            title: savedPlay.title,
+            text: shareText,
+            url,
+          });
+        } catch (shareErr: any) {
+          if (shareErr?.name !== "AbortError") {
+            await navigator.clipboard?.writeText(url).catch(() => {});
+          }
+        }
+      } else if (typeof navigator !== "undefined" && navigator.clipboard) {
+        await navigator.clipboard.writeText(url).catch(() => {});
+      }
+
+      setSaveToast("3D-Replay-Link für den kompletten Punkt erstellt & bereit zum Teilen!");
+      setTimeout(() => setSaveToast(null), 4000);
+    } catch (err: any) {
+      if (err?.name !== "AbortError") {
+        setErrorMsg(
+          `Teilen fehlgeschlagen: ${err?.message || "Link konnte nicht erstellt werden."}`
+        );
+      }
+    } finally {
+      setIsSharingLink(false);
     }
   };
 
@@ -855,7 +1093,6 @@ export default function VideoToBoardLab({
   const netX = BOARD_V_WIDTH / 2;
   const offsetX = 10 + (BOARD_V_WIDTH - 20) * 0.15;
 
-  // Live-Gummiband-Status für Mini-Vorschau
   const activeA1 = activeFrame?.items.find((i) => i.id === "a1");
   const activeA2 = activeFrame?.items.find((i) => i.id === "a2");
   const activeB1 = activeFrame?.items.find((i) => i.id === "b1");
@@ -891,7 +1128,7 @@ export default function VideoToBoardLab({
         <div className="flex items-center justify-between gap-3 border-b border-slate-800 pb-3">
           <div>
             <span className="text-[9px] font-black uppercase tracking-widest text-pink-400 block">
-              ADMIN LAB • 100% LOKAL (AUDIO-HYBRID + MEDIAPIPE + TAKTIK-REPORT)
+              ADMIN LAB • AUFSCHLAG-RÜCKBLICK + MEDIAPIPE + 3D-REPLAY-EXPORT
             </span>
             <h2 className="text-lg font-black text-white tracking-wide">
               Video → TacticsBoard KI-Analyse
@@ -935,7 +1172,7 @@ export default function VideoToBoardLab({
                   1. Padel-Video wählen (Handy, GoPro oder DJI)
                 </span>
                 <span className="text-[11px] text-slate-400">
-                  Bleibt 100 % auf deinem Gerät — blauer Court wird automatisch erkannt
+                  Bleibt 100 % auf deinem Gerät — einfach abspielen &amp; nach einem guten Punkt den 1-Klick-Button drücken
                 </span>
                 <input
                   type="file"
@@ -1263,7 +1500,7 @@ export default function VideoToBoardLab({
                   </div>
                 </div>
 
-                {/* VIDEO-TRANSPORTLEISTE */}
+                {/* VIDEO-TRANSPORTLEISTE + AUFSCHLAG-MERKER */}
                 {videoDuration > 0 && (
                   <div className="bg-[#050b18] border border-slate-800 rounded-xl p-3 flex flex-col gap-2.5">
                     <div className="flex items-center gap-3">
@@ -1308,6 +1545,32 @@ export default function VideoToBoardLab({
                       <div className="flex flex-wrap items-center gap-1.5">
                         <button
                           type="button"
+                          onClick={handleRememberServeHere}
+                          className={`px-2.5 py-1.5 rounded-lg border text-[10px] font-black transition-all ${
+                            rememberedServeSec !== null
+                              ? "bg-amber-500/25 border-amber-400 text-amber-200"
+                              : "bg-slate-900 hover:bg-slate-800 border-amber-500/40 text-amber-300"
+                          }`}
+                        >
+                          {rememberedServeSec !== null
+                            ? `Aufschlag: ${formatTime(rememberedServeSec)}`
+                            : "Aufschlag merken"}
+                        </button>
+                        {rememberedServeSec !== null && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRememberedServeSec(null);
+                              setServeDetectBanner("");
+                            }}
+                            className="px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-400 hover:text-red-300 text-[10px] font-black"
+                            title="Gemerkten Aufschlag löschen (wieder automatisch suchen)"
+                          >
+                            ✕
+                          </button>
+                        )}
+                        <button
+                          type="button"
                           onClick={handleSetStartHere}
                           className="px-2.5 py-1.5 rounded-lg bg-indigo-950/60 hover:bg-indigo-800 border border-indigo-500/50 text-indigo-200 text-[10px] font-black"
                         >
@@ -1322,10 +1585,16 @@ export default function VideoToBoardLab({
                         </button>
                       </div>
                     </div>
+
+                    {serveDetectBanner && (
+                      <p className="text-[11px] font-semibold text-amber-300">
+                        {serveDetectBanner}
+                      </p>
+                    )}
                   </div>
                 )}
 
-                {/* HAUPT-AKTIONEN: 1-KLICK-AUTO-ANALYSE + MANUELLER MOMENT */}
+                {/* HAUPT-AKTIONEN: 1-KLICK AUFSCHLAG→PUNKT + MANUELLER BEREICH / MOMENT */}
                 {phase === "scanning" ? (
                   <div className="bg-[#050b18] border border-cyan-500/40 rounded-xl p-4 flex flex-col gap-2">
                     <div className="flex justify-between text-xs font-bold text-cyan-300">
@@ -1340,27 +1609,53 @@ export default function VideoToBoardLab({
                     </div>
                   </div>
                 ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div className="flex flex-col gap-2">
                     <button
                       type="button"
-                      onClick={runOneClickAutoAnalysis}
+                      onClick={runServeToPointOneClick}
                       disabled={!calibration || isCapturingMoment}
-                      className="sm:col-span-2 py-4 px-5 rounded-xl bg-gradient-to-r from-cyan-600 via-blue-600 to-pink-600 hover:from-cyan-500 hover:to-pink-500 disabled:opacity-40 text-white font-black text-xs uppercase tracking-widest shadow-[0_0_25px_rgba(6,182,212,0.35)] transition-all"
+                      className="w-full py-4 px-5 rounded-xl bg-gradient-to-r from-amber-500 via-pink-600 to-purple-600 hover:from-amber-400 hover:via-pink-500 hover:to-purple-500 disabled:opacity-40 text-white font-black text-xs sm:text-sm uppercase tracking-widest shadow-[0_0_28px_rgba(236,72,153,0.38)] transition-all"
                     >
-                      1-Klick Auto-Analyse ({formatTime(clipStart)} –{" "}
-                      {formatTime(clipEnd)}) →
+                      {rememberedServeSec !== null &&
+                      rememberedServeSec < currentTime - 0.8
+                        ? `⚡ Punkt ab gemerktem Aufschlag (${formatTime(
+                            rememberedServeSec
+                          )} → ${formatTime(currentTime)}) →`
+                        : `⚡ Punkt ab letztem Aufschlag (1-Klick bis ${formatTime(
+                            currentTime >= 1.5 ? currentTime : clipEnd
+                          )}) →`}
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={handleCaptureMoment}
-                      disabled={!calibration || isCapturingMoment}
-                      className="py-4 px-4 rounded-xl bg-emerald-950/50 hover:bg-emerald-700 border border-emerald-500/50 disabled:opacity-40 text-emerald-200 hover:text-white font-black text-[11px] uppercase tracking-wider transition-all"
-                    >
-                      {isCapturingMoment
-                        ? "Scanne Bild..."
-                        : `+ Moment (${formatTime(currentTime)})`}
-                    </button>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          executeAnalysisRange({
+                            startSec: clipStart,
+                            endSec: clipEnd,
+                            overrideBanner: `Gewählter Ausschnitt: ${formatTime(
+                              clipStart
+                            )} → ${formatTime(clipEnd)}`,
+                          })
+                        }
+                        disabled={!calibration || isCapturingMoment}
+                        className="py-3 px-4 rounded-xl bg-cyan-950/60 hover:bg-cyan-800 border border-cyan-500/40 disabled:opacity-40 text-cyan-200 hover:text-white font-black text-[11px] uppercase tracking-wider transition-all"
+                      >
+                        Ausschnitt analysieren ({formatTime(clipStart)} –{" "}
+                        {formatTime(clipEnd)})
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handleCaptureMoment}
+                        disabled={!calibration || isCapturingMoment}
+                        className="py-3 px-4 rounded-xl bg-emerald-950/50 hover:bg-emerald-700 border border-emerald-500/50 disabled:opacity-40 text-emerald-200 hover:text-white font-black text-[11px] uppercase tracking-wider transition-all"
+                      >
+                        {isCapturingMoment
+                          ? "Scanne Bild..."
+                          : `+ Einzelmoment erfassen (${formatTime(currentTime)})`}
+                      </button>
+                    </div>
                   </div>
                 )}
 
@@ -1423,10 +1718,35 @@ export default function VideoToBoardLab({
         )}
 
         {/* ============================================================= */}
-        {/* PHASE 2: WOAH-TAKTIK-REPORT, LIVE-VORSCHAU & STUDIO-EXPORT    */}
+        {/* PHASE 2: WOAH-TAKTIK-REPORT, LIVE-VORSCHAU & WEITERLEITUNG    */}
         {/* ============================================================= */}
         {phase === "review" && activeFrame && (
           <div className="flex flex-col gap-4">
+            {/* AUFSCHLAG-FENSTER & SCHNELLE ±2s NACHJUSTIERUNG */}
+            {serveDetectBanner && (
+              <div className="bg-amber-950/30 border border-amber-500/40 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-bold text-amber-200">
+                  {serveDetectBanner}
+                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleShiftServeStart(-2)}
+                    className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-amber-500/40 text-amber-200 text-[10px] font-black"
+                  >
+                    Start -2s
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleShiftServeStart(2)}
+                    className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-amber-500/40 text-amber-200 text-[10px] font-black"
+                  >
+                    Start +2s
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* 1. AUTOMATISCHER TAKTIK-REPORT */}
             <div className="bg-gradient-to-br from-[#061124] via-[#050b18] to-[#0f0820] border border-cyan-500/40 rounded-2xl p-4 flex flex-col gap-3 shadow-[0_0_30px_rgba(6,182,212,0.14)]">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1504,7 +1824,7 @@ export default function VideoToBoardLab({
                 </div>
               </div>
 
-              {/* Klickbare Taktik-Diagnosen -> springen direkt zum Moment */}
+              {/* Klickbare Taktik-Diagnosen */}
               {report.issues.length > 0 && (
                 <div className="flex flex-col gap-1.5">
                   <span className="text-[9px] font-black uppercase tracking-widest text-slate-400">
@@ -1565,8 +1885,8 @@ export default function VideoToBoardLab({
                         : "bg-slate-900 text-slate-300 border-slate-700 hover:border-cyan-500/50"
                     }`}
                   >
-                    #{idx + 1} {formatTime(f.timeSec)} •{" "}
-                    {f.hitterId.toUpperCase()}
+                    {idx === 0 ? "Aufschlag" : `#${idx + 1}`}{" "}
+                    {formatTime(f.timeSec)} • {f.hitterId.toUpperCase()}
                     {isCritical && (
                       <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-red-500 border border-[#050b18]" />
                     )}
@@ -1823,21 +2143,53 @@ export default function VideoToBoardLab({
               </div>
             </div>
 
-            {/* 5. EXPORT-AKTIONEN */}
-            <div className="flex flex-col sm:flex-row gap-2.5 pt-2 border-t border-slate-800">
+            {/* TEILBARER 3D-REPLAY-LINK (WENN ERSTELLT) */}
+            {sharedPointUrl && (
+              <div className="bg-emerald-950/35 border border-emerald-500/40 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-mono text-emerald-200 truncate max-w-full sm:max-w-[70%]">
+                  {sharedPointUrl}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(sharedPointUrl).catch(() => {});
+                    setSaveToast("Link in die Zwischenablage kopiert!");
+                    setTimeout(() => setSaveToast(null), 2200);
+                  }}
+                  className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-black uppercase tracking-wider shrink-0"
+                >
+                  Link kopieren
+                </button>
+              </div>
+            )}
+
+            {/* 5. EXPORT- & WEITERLEITUNGS-AKTIONEN */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-slate-800">
               <button
                 type="button"
-                onClick={() => persistAnalyzedPlay(false)}
-                className="py-3.5 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 border border-cyan-500/40 text-cyan-200 text-xs font-black uppercase tracking-wider transition-all"
+                onClick={() => persistAnalyzedPlay("studio")}
+                className="py-3.5 px-4 rounded-xl bg-gradient-to-r from-pink-600 to-purple-600 hover:from-pink-500 hover:to-purple-500 text-white text-xs font-black uppercase tracking-wider shadow-[0_0_20px_rgba(236,72,153,0.35)] transition-all"
               >
-                Im Playbook sichern (inkl. 3D-Replay)
+                📋 Studio + Analyse öffnen
               </button>
+
               <button
                 type="button"
-                onClick={() => persistAnalyzedPlay(true)}
-                className="flex-1 py-3.5 px-5 rounded-xl bg-gradient-to-r from-pink-600 to-purple-600 hover:from-pink-500 hover:to-purple-500 text-white text-xs font-black uppercase tracking-widest shadow-[0_0_20px_rgba(236,72,153,0.35)] transition-all"
+                onClick={() => persistAnalyzedPlay("playbook_replay")}
+                className="py-3.5 px-4 rounded-xl bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white text-xs font-black uppercase tracking-wider shadow-[0_0_18px_rgba(6,182,212,0.35)] transition-all"
               >
-                Speichern &amp; im TacticsBoard Studio öffnen →
+                ▶ Playbook &amp; 3D-Replay
+              </button>
+
+              <button
+                type="button"
+                onClick={handleShareFullPointChallenge}
+                disabled={isSharingLink}
+                className="py-3.5 px-4 rounded-xl bg-emerald-950/50 hover:bg-emerald-700 border border-emerald-500/50 disabled:opacity-50 text-emerald-200 hover:text-white text-xs font-black uppercase tracking-wider transition-all"
+              >
+                {isSharingLink
+                  ? "Erstelle Link..."
+                  : "🔗 3D-Link teilen"}
               </button>
             </div>
           </div>

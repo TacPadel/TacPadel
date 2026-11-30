@@ -528,7 +528,12 @@ export default function App(): React.JSX.Element {
   const [selectedPublicUserTab, setSelectedPublicUserTab] = useState<"single" | "tournament">("single");
 
   // Geteilter 3D-Replay-Link (?play=<code> oder ?replay=...) + Trainer-Playbook-Status + Gast-Migration
-  const [sharedReplay, setSharedReplay] = useState<{ title: string; context: ReplayContext } | null>(null);
+  const [sharedReplay, setSharedReplay] = useState<{
+  title: string;
+  context: ReplayContext;
+  sourcePlayId?: string;
+  isExternalShare?: boolean;
+} | null>(null);
   const [savedTrainerScenarioToPb, setSavedTrainerScenarioToPb] = useState(false);
   const [pbLimitToast, setPbLimitToast] = useState<string | null>(null);
   const [showGuestMigratedToast, setShowGuestMigratedToast] = useState(false);
@@ -2973,6 +2978,10 @@ export default function App(): React.JSX.Element {
                 key="profile-page"
                 user={user}
                 setActiveTab={(t) => handleTabChange(t as Tab)}
+                onLaunchReplay={(replay) => {
+                  setSharedReplay(replay);
+                  handleTabChange("playbook");
+                }}
               />
             )}
 

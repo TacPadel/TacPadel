@@ -28,6 +28,7 @@ import {
   notifyEntitlementsChanged,
 } from '../lib/entitlements';
 import { useTranslation, formatPartnerPerk } from '../lib/i18n';
+import type { ReplayContext } from '../lib/playbook';
 import PlayerShow, { type ShotPreviewSignal } from './PlayerShow';
 import { preloadAnimatedPartner } from './AnimatedPadelPlayer';
 import AdminDashboard from './AdminDashboard';
@@ -63,7 +64,20 @@ const normalizeUnlockedList = (list: string[]): string[] => {
   return Array.from(new Set(['partner_rookie', 'racket_starter', 'shot_classic', ...mapped]));
 };
 
-export default function ProfileTab({ user, setActiveTab }: { user: any; setActiveTab: (t: string) => void }) {
+export default function ProfileTab({
+  user,
+  setActiveTab,
+  onLaunchReplay,
+}: {
+  user: any;
+  setActiveTab: (t: string) => void;
+  onLaunchReplay?: (replay: {
+  title: string;
+  context: ReplayContext;
+  sourcePlayId?: string;
+  isExternalShare?: boolean;
+}) => void;
+}) {
   const { lang, setLang, t } = useTranslation();
   const { entitlements, isAdmin } = useEntitlements();
 
@@ -1466,7 +1480,15 @@ export default function ProfileTab({ user, setActiveTab }: { user: any; setActiv
                 onClose={() => setShowVideoLab(false)}
                 onSavedAndOpenStudio={() => {
                   setShowVideoLab(false);
-                  setActiveTab('taktik');
+                  setActiveTab('board');
+                }}
+                onSavedAndOpenPlaybookReplay={(replay) => {
+                  setShowVideoLab(false);
+                  if (onLaunchReplay) {
+                    onLaunchReplay(replay);
+                  } else {
+                    setActiveTab('playbook');
+                  }
                 }}
               />
             </Suspense>
