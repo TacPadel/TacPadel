@@ -256,7 +256,7 @@ const AnimatedBall = memo(function AnimatedBall({
 
     // 1. Fehler-Kurve (Netz / Direkt-Wand)
     if (errorCurves && errorCurves.totalLen > 0) {
-      const durationSec = Math.max(1.4, ((flightTimeMs || 3000) / 1000) - effectiveDelay);
+      const durationSec = Math.max(1.4, (flightTimeMs || 3000) / 1000 - effectiveDelay);
       errorProgressRef.current = Math.min(
         errorCurves.totalLen,
         errorProgressRef.current + (errorCurves.totalLen / durationSec) * safeDelta
@@ -275,28 +275,20 @@ const AnimatedBall = memo(function AnimatedBall({
       return;
     }
 
-    // 2. Echte 3D-GlassPhysics-Flugbahn
+    // 2. Echte 3D-GlassPhysics-Flugbahn exakt an Timer-Dauer gekoppelt
     if (!matchSim) return;
 
     const activeIntercept = interceptRef.current;
 
-    // Tempo-Steuerung:
-    // - Während Lesephase (timer_running ohne gültigen Klick): ruhige Taktik-Zeitlupe passend zur Timer-Dauer
-    // - Nach gültigem Laufziel-Klick: synchrones Echtzeit-Tempo (1.0x) bis zum exakten Treffpunkt
-    // - Bei eigenem Schlag / Winner: realistisches Match-Tempo (~0.82x, leicht gedehnt für gute Lesbarkeit)
-    let timeScale = 0.85;
+    const availableSec = Math.max(0.8, (flightTimeMs || 3800) / 1000 - effectiveDelay);
+    const exactFitScale = matchSim.totalDuration / availableSec;
+
+    let timeScale = exactFitScale;
     if (isCinematicMode) {
       timeScale = 0.55;
-    } else if (isTimerPhase) {
-      if (activeIntercept?.canIntercept) {
-        timeScale = 1.0;
-      } else {
-        const availableSec = Math.max(2.2, ((flightTimeMs || 3800) / 1000) - effectiveDelay);
-        timeScale = Math.max(0.28, Math.min(0.65, matchSim.totalDuration / availableSec));
-      }
-    } else {
-      const availableSec = Math.max(1.4, ((flightTimeMs || 3000) / 1000) - effectiveDelay);
-      timeScale = Math.max(0.65, Math.min(1.05, matchSim.totalDuration / availableSec));
+    } else if (isTimerPhase && activeIntercept?.canIntercept) {
+      // Nach gültigem Klick mindestens in Echtzeit (1.0x) bis zum Schläger durchziehen
+      timeScale = Math.max(1.0, exactFitScale);
     }
 
     const nextSimTime = ballSimTimeRef.current + safeDelta * timeScale;
@@ -973,7 +965,6 @@ export default function TacticalData(
     const validList = props.validInterceptZones || [];
     const hasGameLogicFilter = validList.length > 0;
 
-    // Bestimme den Spieler, für den der Nutzer ein Laufziel gesetzt hat
     let catcher: "you" | "partner" | null = null;
     let chosenZone: string | null = null;
 
@@ -1018,13 +1009,18 @@ export default function TacticalData(
       preferAfterGlass,
     });
 
-    // Synchronisiere Laufgeschwindigkeit exakt mit der Restflugzeit bis zum Kontakt
+    // Synchronisiere Laufgeschwindigkeit exakt mit der realen Restflugzeit bis zum Kontakt
     let syncSpeedMps = basePlayerMoveSpeed;
     if (info.canIntercept) {
       const dist = Math.hypot(targetVec.x - startVec.x, targetVec.z - startVec.z);
-      const remainingSimSec = Math.max(0.28, info.interceptTime - ballSimTimeRef.current);
+      const availableSec = Math.max(0.8, (props.timerDuration || 3800) / 1000 - SHOT_IMPACT_DELAY_SEC);
+      const activeBallScale = Math.max(1.0, activeMatchSim.totalDuration / availableSec);
+      const remainingRealSec = Math.max(
+        0.28,
+        (info.interceptTime - ballSimTimeRef.current) / activeBallScale
+      );
       if (dist > 0.1) {
-        syncSpeedMps = Math.max(2.2, Math.min(5.2, dist / remainingSimSec));
+        syncSpeedMps = Math.max(2.2, Math.min(5.2, dist / remainingRealSec));
       }
     }
 
@@ -1038,6 +1034,7 @@ export default function TacticalData(
     props.aiTrajectory?.isWallHit,
     props.aiTrajectory?.impactZone,
     props.aiTrajectory?.reboundZone,
+    props.timerDuration,
     basePlayerMoveSpeed,
   ]);
 

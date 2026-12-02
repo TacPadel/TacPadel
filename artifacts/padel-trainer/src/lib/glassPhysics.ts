@@ -1833,3 +1833,52 @@ export function resolveMatchIntercept(params: {
     isVolley: bestSample.segmentKind === "approach",
   };
 }
+const MATCH_ZONE_LETTERS = ["A", "B", "C", "D", "E"];
+
+function zoneIdToCourtXZ(
+  side: "left" | "right",
+  zoneId: string,
+  applyFrontOffset: boolean = false
+): { x: number; z: number } {
+  if (!zoneId || zoneId.length < 2) {
+    return { x: 0, z: side === "left" ? 5 : -5 };
+  }
+
+  if (zoneId.startsWith("EXACT_")) {
+    const parts = zoneId.split("_");
+    const x = parseFloat(parts[1]) || 0;
+    const z = parseFloat(parts[2]) || (side === "left" ? 5 : -5);
+    return { x, z: applyFrontOffset ? (side === "left" ? z - 0.7 : z + 0.7) : z };
+  }
+
+  const letterIdx = Math.max(0, MATCH_ZONE_LETTERS.indexOf(zoneId[0].toUpperCase()));
+  const num = parseInt(zoneId[1], 10) || 2;
+  const x = -5 + letterIdx * 2 + 1;
+  let z = side === "left" ? 10 - num * 2 + 1 : -10 + num * 2 - 1;
+  if (applyFrontOffset) {
+    z += side === "left" ? -0.7 : 0.7;
+  }
+  return { x, z };
+}
+
+/** Gibt die reale physikalische Flugdauer (in ms) exakt identisch zu TacticalData zurück */
+export function getMatchFlightDurationMs(params: {
+  startSide: "left" | "right";
+  startZone: string;
+  targetZone: string;
+  shotType: string;
+  outcome?: MatchOutcome;
+}): number {
+  const targetSide = params.startSide === "left" ? "right" : "left";
+  const startPos = zoneIdToCourtXZ(params.startSide, params.startZone, true);
+  const bouncePos = zoneIdToCourtXZ(targetSide, params.targetZone, false);
+
+  const sim = calculateMatchTrajectory({
+    startPos,
+    bouncePos,
+    shotType: params.shotType,
+    outcome: params.outcome ?? "playable",
+  });
+
+  return Math.round(sim.totalDuration * 1000);
+}

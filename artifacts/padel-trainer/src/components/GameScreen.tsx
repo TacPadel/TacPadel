@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import { Capacitor } from "@capacitor/core";
 import { Haptics } from "@capacitor/haptics";
 import { supabase } from "../lib/supabase";
+import { getMatchFlightDurationMs, type MatchOutcome } from "../lib/glassPhysics";
 
 import {
   SHOT_TYPES,
@@ -1398,22 +1399,38 @@ export default function GameScreen() {
         setValidInterceptZones(brain.interceptZones);
         setAiTarget(brain.target);
 
-        const GLOBAL_SPEED_FACTOR = 0.75;
-        let calcDuration = brain.flightTimeMs * GLOBAL_SPEED_FACTOR;
+        const aiOutcome: MatchOutcome =
+          finalAiResult === "perfect"
+            ? "winner"
+            : finalAiResult && finalAiResult.startsWith("error")
+            ? "error"
+            : "playable";
+
+        const physicsFlightMs = getMatchFlightDurationMs({
+          startSide: "right",
+          startZone: ballLandedAt,
+          targetZone: brain.target,
+          shotType: brain.shot || "DRIVE",
+          outcome: aiOutcome,
+        });
+
+        // 280ms Schwung-Verzögerung (SHOT_IMPACT_DELAY_SEC) mit einrechnen
+        const LAUNCH_DELAY_MS = 280;
+        let calcDuration = Math.round(physicsFlightMs * 1.45) + LAUNCH_DELAY_MS;
 
         if (
           activeAiProfile.style === "aggressive" &&
           finalAiResult !== "error_net" &&
           finalAiResult !== "error_out"
         ) {
-          calcDuration *= 0.85;
+          calcDuration = Math.round(calcDuration * 0.88);
         }
         if (
           activeAiProfile.style === "defensive" &&
           finalAiResult !== "error_net" &&
           finalAiResult !== "error_out"
         ) {
-          calcDuration *= 1.15;
+          calcDuration = Math.round(calcDuration * 1.12);
         }
 
         if (
@@ -1421,11 +1438,13 @@ export default function GameScreen() {
           finalAiResult === "error_wall_direct" ||
           finalAiResult === "error_out"
         ) {
-          calcDuration = 3600;
+          calcDuration = 2500;
         } else if (finalAiResult === "perfect") {
-          calcDuration = 3000;
+          // Winner (z. B. Por 3) fliegt komplett durch, bevor das Overlay kommt
+          calcDuration = Math.max(2300, Math.round(physicsFlightMs * 1.15) + LAUNCH_DELAY_MS);
         } else {
-          calcDuration = Math.max(calcDuration, 3600);
+          // Mindestens 3.6s und garantiert mindestens so lang wie die reale 3D-Flugbahn + Schwung
+          calcDuration = Math.max(calcDuration, physicsFlightMs + LAUNCH_DELAY_MS + 350, 3600);
         }
 
         // ⚡ AGILITY-MODIFIKATOR: Gibt dir bis zu +12% mehr Reaktionszeit beim Timer
@@ -1458,7 +1477,7 @@ export default function GameScreen() {
 
         if (staminaModeEnabled && (staminaRef.current.you <= 0 || staminaRef.current.partner <= 0)) {
           if (finalAiResult !== "perfect" && !finalAiResult?.startsWith("error")) {
-            calcDuration *= 0.65;
+            calcDuration = Math.max(physicsFlightMs + LAUNCH_DELAY_MS, Math.round(calcDuration * 0.72));
           }
         }
 
@@ -2409,12 +2428,24 @@ export default function GameScreen() {
     setTurnMessage(message);
     handleTurnResult(currentTurnResult, chosenShot);
 
-    let pFlightTime = 3200;
-    if (["SMASH", "VIBORA", "BAJADA"].includes(chosenShot)) pFlightTime = 2800;
-    else if (["AUFSCHLAG"].includes(chosenShot)) pFlightTime = 3200;
-    else if (["LOB", "CHIQUITA"].includes(chosenShot)) pFlightTime = 3600;
+   const playerOutcome: MatchOutcome =
+      currentTurnResult === "perfect"
+        ? "winner"
+        : currentTurnResult && currentTurnResult.startsWith("error")
+        ? "error"
+        : "playable";
 
-    if (currentTurnResult?.startsWith("error")) pFlightTime = 3200;
+    let pFlightTime = 2500;
+    if (currentTurnResult !== "error_net" && currentTurnResult !== "error_wall_direct") {
+      const playerPhysicsMs = getMatchFlightDurationMs({
+        startSide: "left",
+        startZone: hitFromPos,
+        targetZone: targetPos,
+        shotType: chosenShot,
+        outcome: playerOutcome,
+      });
+      pFlightTime = Math.max(2200, Math.round(playerPhysicsMs * 1.12) + 280);
+    }
 
     setTimerDuration(pFlightTime);
 
