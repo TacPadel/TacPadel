@@ -208,7 +208,7 @@ interface ShotPhysicsProfile {
 }
 
 const SHOT_PROFILES: Record<LabShotType, ShotPhysicsProfile> = {
-  // Verteidigungs-Spins
+  // Verteidigungs-Spins (Glass Lab)
   SLICE: {
     startY: 1.55,
     baseSpeed: 12.2,
@@ -249,7 +249,7 @@ const SHOT_PROFILES: Record<LabShotType, ShotPhysicsProfile> = {
     glassVyFactor: 0.78,
     glassVySpinKick: 0.55,
   },
-  // Angriffs-Schläge
+  // Angriffs-Schläge (Glass Lab)
   VIBORA: {
     startY: 2.05,
     baseSpeed: 13.4,
@@ -685,7 +685,7 @@ function getAttackEvaluation(
 }
 
 // =========================================================================
-// VEREINTE 3D-PHYSIK-ENGINE FÜR ANGRIFF & VERTEIDIGUNG (INKL. POR 3 / POR 4)
+// VEREINTE 3D-PHYSIK-ENGINE FÜR ANGRIFF & VERTEIDIGUNG (GLASS LAB)
 // =========================================================================
 export function calculateLabTrajectory(params: {
   mode: LabMode;
@@ -714,7 +714,6 @@ export function calculateLabTrajectory(params: {
   const dz = pBounce.z - pStart.z;
   const horizDist = Math.max(1.5, Math.hypot(dx, dz));
 
-  // Flugzeit bis zum 1. Bodenkontakt (garantiert sauberes Überfliegen des 0,92m-Netzes)
   let t0 = Math.max(0.45, horizDist / profile.baseSpeed);
   if (shotType === "LOB") {
     t0 = Math.max(1.45, Math.min(1.95, horizDist / profile.baseSpeed));
@@ -752,7 +751,6 @@ export function calculateLabTrajectory(params: {
     samples.push({ time: t, pos, segmentKind: "approach" });
   }
 
-  // --- PHASE 2: PHYSIK-INTEGRATOR NACH DEM 1. BODENKONTAKT ---
   let curPos = pBounce.clone();
   let vx = vx0 * profile.floorHorizKeep;
   let vz = vz0 * profile.floorHorizKeep;
@@ -793,7 +791,6 @@ export function calculateLabTrajectory(params: {
     );
 
     if (!exitedCourt) {
-      // 1. Rückscheibe (Angriff: z <= -9.92 | Verteidigung: z >= +9.92)
       const hitBackWall = isAttack
         ? curPos.z <= targetBackZ && vz < 0
         : curPos.z >= targetBackZ && vz > 0;
@@ -803,7 +800,6 @@ export function calculateLabTrajectory(params: {
         const hitPos = curPos.clone();
         const totalTime = t0 + elapsedAfterBounce;
 
-        // POR 4: Ball fliegt über die 4m hohe Rückscheibe aus dem Court!
         if (hitPos.y > BACK_WALL_EXIT_HEIGHT) {
           exitedCourt = "por_4";
           exitPoint = hitPos;
@@ -839,14 +835,12 @@ export function calculateLabTrajectory(params: {
         sampleAccum = 0;
       }
 
-      // 2. Rechte oder linke Seitenwand (|x| >= 4.92)
       if (Math.abs(curPos.x) >= HALF_COURT_X && Math.sign(vx) === Math.sign(curPos.x)) {
         const hitRight = curPos.x > 0;
         curPos.x = hitRight ? HALF_COURT_X : -HALF_COURT_X;
         const hitPos = curPos.clone();
         const totalTime = t0 + elapsedAfterBounce;
 
-        // POR 3: Ball überfliegt die 3-Meter-Seitenwand!
         if (hitPos.y > SIDE_WALL_EXIT_HEIGHT) {
           exitedCourt = "por_3";
           exitPoint = hitPos;
@@ -887,7 +881,6 @@ export function calculateLabTrajectory(params: {
       }
     }
 
-    // 3. Zweiter Bodenkontakt (oder Auslauf außerhalb des Courts nach Por 3/4)
     const outsideBounds =
       exitedCourt !== null && (Math.abs(curPos.x) > 8.6 || Math.abs(curPos.z) > 13.0);
 
@@ -916,7 +909,6 @@ export function calculateLabTrajectory(params: {
       break;
     }
 
-    // Sweetspot-Kandidaten nach Glas-Kontakt (innerhalb des Courts)
     if (!exitedCourt && glassHits.length > 0 && curPos.y >= 0.35 && curPos.y <= 2.4) {
       const distFromBack = BACK_WALL_Z - Math.abs(curPos.z);
       const distFromSide = HALF_COURT_X - Math.abs(curPos.x);
@@ -955,7 +947,6 @@ export function calculateLabTrajectory(params: {
 
   const totalDuration = samples[samples.length - 1]?.time || t0 + 1.0;
 
-  // Muster erkennen
   let pattern: GlassPattern = "no_glass";
   if (exitedCourt === "por_3") {
     pattern = "por_3";
@@ -973,7 +964,6 @@ export function calculateLabTrajectory(params: {
     pattern = glassHits[0].wall === "back" ? "back_only" : "side_only";
   }
 
-  // Optimalen Treffpunkt (Sweetspot) & Standzone ermitteln
   const lastGlassTime = glassHits.length > 0 ? glassHits[glassHits.length - 1].time : 0;
   const afterLastGlass = postGlassCandidates.filter((c) => c.time >= lastGlassTime + 0.06);
   const candidatePool = afterLastGlass.length > 0 ? afterLastGlass : postGlassCandidates;
@@ -1051,7 +1041,9 @@ export function calculateLabTrajectory(params: {
       kind: "after_glass",
       points: afterGlassPoints,
       startTime: glassHits[0]?.time || t0,
-      endTime: exitPoint ? samples.find((s) => s.segmentKind === "por_exit")?.time || totalDuration : totalDuration,
+      endTime: exitPoint
+        ? samples.find((s) => s.segmentKind === "por_exit")?.time || totalDuration
+        : totalDuration,
     });
   }
 
@@ -1162,6 +1154,7 @@ export function evaluatePlayerDefensePosition(
         : "Zu weit vom Abpraller entfernt – orientiere dich an der grünen Standzone nach der Scheibe.",
   };
 }
+
 // =========================================================================
 // MATCH-INTEGRATION: OUTCOME-GESTEUERTE 3D-PHYSIK & DYNAMISCHER INTERCEPT
 // =========================================================================
@@ -1194,129 +1187,132 @@ export interface MatchInterceptInfo {
   isVolley: boolean;
 }
 
+// Feinjustierte Match-Profile:
+// - Realistisch flache Bögen übers Netz (hoher baseSpeed)
+// - Realistische, gut lesbare Abprall-Längen (1,0–2,5 m) und -Höhen nach der Scheibe
 const MATCH_SHOT_PROFILES: Record<string, ShotPhysicsProfile> = {
   AUFSCHLAG: {
-    startY: 1.05,
-    baseSpeed: 10.8,
-    floorHorizKeep: 0.85,
-    floorBounceVy: 4.1,
-    glassHorizRest: 0.70,
-    glassTangentialKeep: 0.86,
-    glassVyFactor: 0.62,
-    glassVySpinKick: 0.1,
+    startY: 0.90,
+    baseSpeed: 19.5,
+    floorHorizKeep: 0.44,
+    floorBounceVy: 3.85,
+    glassHorizRest: 0.54,
+    glassTangentialKeep: 0.84,
+    glassVyFactor: 0.56,
+    glassVySpinKick: 0.0,
   },
   DRIVE: {
-    startY: 1.15,
-    baseSpeed: 11.4,
-    floorHorizKeep: 0.86,
-    floorBounceVy: 4.25,
-    glassHorizRest: 0.74,
-    glassTangentialKeep: 0.88,
-    glassVyFactor: 0.66,
-    glassVySpinKick: 0.25,
+    startY: 1.05,
+    baseSpeed: 20.5,
+    floorHorizKeep: 0.45,
+    floorBounceVy: 4.05,
+    glassHorizRest: 0.56,
+    glassTangentialKeep: 0.86,
+    glassVyFactor: 0.60,
+    glassVySpinKick: 0.15,
   },
   VOLLEY: {
-    startY: 1.38,
-    baseSpeed: 12.6,
-    floorHorizKeep: 0.84,
-    floorBounceVy: 2.95,
-    glassHorizRest: 0.58,
-    glassTangentialKeep: 0.85,
-    glassVyFactor: 0.42,
-    glassVySpinKick: -0.75,
+    startY: 1.32,
+    baseSpeed: 22.0,
+    floorHorizKeep: 0.43,
+    floorBounceVy: 3.05,
+    glassHorizRest: 0.46,
+    glassTangentialKeep: 0.82,
+    glassVyFactor: 0.36,
+    glassVySpinKick: -0.85,
   },
   BLOCK: {
-    startY: 1.25,
-    baseSpeed: 9.2,
-    floorHorizKeep: 0.78,
-    floorBounceVy: 3.1,
-    glassHorizRest: 0.56,
-    glassTangentialKeep: 0.82,
-    glassVyFactor: 0.45,
-    glassVySpinKick: -0.35,
-  },
-  LOB: {
-    startY: 1.05,
-    baseSpeed: 6.4,
-    floorHorizKeep: 0.78,
-    floorBounceVy: 7.2,
-    glassHorizRest: 0.68,
-    glassTangentialKeep: 0.85,
-    glassVyFactor: 0.78,
-    glassVySpinKick: 0.65,
-  },
-  CHIQUITA_PLAYABLE: {
-    startY: 0.95,
-    baseSpeed: 8.1,
-    floorHorizKeep: 0.72,
-    floorBounceVy: 3.4,
-    glassHorizRest: 0.52,
+    startY: 1.20,
+    baseSpeed: 16.5,
+    floorHorizKeep: 0.40,
+    floorBounceVy: 3.15,
+    glassHorizRest: 0.44,
     glassTangentialKeep: 0.80,
     glassVyFactor: 0.40,
-    glassVySpinKick: -0.4,
+    glassVySpinKick: -0.40,
+  },
+  LOB: {
+    startY: 1.00,
+    baseSpeed: 7.8,
+    floorHorizKeep: 0.58,
+    floorBounceVy: 6.40,
+    glassHorizRest: 0.56,
+    glassTangentialKeep: 0.84,
+    glassVyFactor: 0.72,
+    glassVySpinKick: 0.55,
+  },
+  CHIQUITA_PLAYABLE: {
+    startY: 0.90,
+    baseSpeed: 13.8,
+    floorHorizKeep: 0.40,
+    floorBounceVy: 3.25,
+    glassHorizRest: 0.44,
+    glassTangentialKeep: 0.78,
+    glassVyFactor: 0.36,
+    glassVySpinKick: -0.45,
   },
   CHIQUITA_WINNER: {
-    startY: 0.95,
-    baseSpeed: 8.6,
-    floorHorizKeep: 0.56,
+    startY: 0.90,
+    baseSpeed: 14.5,
+    floorHorizKeep: 0.32,
     floorBounceVy: 2.05,
-    glassHorizRest: 0.45,
-    glassTangentialKeep: 0.76,
-    glassVyFactor: 0.28,
+    glassHorizRest: 0.38,
+    glassTangentialKeep: 0.74,
+    glassVyFactor: 0.25,
     glassVySpinKick: -0.95,
   },
   BAJADA: {
-    startY: 1.95,
-    baseSpeed: 13.8,
-    floorHorizKeep: 0.88,
-    floorBounceVy: 5.2,
-    glassHorizRest: 0.82,
-    glassTangentialKeep: 0.90,
-    glassVyFactor: 0.70,
-    glassVySpinKick: 1.35,
+    startY: 1.92,
+    baseSpeed: 23.5,
+    floorHorizKeep: 0.46,
+    floorBounceVy: 4.65,
+    glassHorizRest: 0.62,
+    glassTangentialKeep: 0.88,
+    glassVyFactor: 0.64,
+    glassVySpinKick: 0.90,
   },
   BANDEJA: {
-    startY: 2.1,
-    baseSpeed: 11.8,
-    floorHorizKeep: 0.85,
-    floorBounceVy: 2.65,
-    glassHorizRest: 0.48,
-    glassTangentialKeep: 0.82,
+    startY: 2.05,
+    baseSpeed: 20.0,
+    floorHorizKeep: 0.44,
+    floorBounceVy: 3.15,
+    glassHorizRest: 0.42,
+    glassTangentialKeep: 0.80,
     glassVyFactor: 0.28,
-    glassVySpinKick: -1.35,
+    glassVySpinKick: -1.15,
   },
   VIBORA: {
-    startY: 2.05,
-    baseSpeed: 13.4,
-    floorHorizKeep: 0.88,
-    floorBounceVy: 2.35,
-    glassHorizRest: 0.46,
-    glassTangentialKeep: 0.82,
+    startY: 2.00,
+    baseSpeed: 23.0,
+    floorHorizKeep: 0.45,
+    floorBounceVy: 2.95,
+    glassHorizRest: 0.40,
+    glassTangentialKeep: 0.80,
     glassVyFactor: 0.22,
-    glassVySpinKick: -1.55,
+    glassVySpinKick: -1.45,
   },
   // Gedrosselter Smash (kein Por 3, bleibt im Feld -> realistische Konter-Chance)
   SMASH_PLAYABLE: {
     startY: 2.55,
-    baseSpeed: 14.8,
-    floorHorizKeep: 0.78,
-    floorBounceVy: 5.9,
-    glassHorizRest: 0.64,
-    glassTangentialKeep: 0.88,
-    glassVyFactor: 0.60,
+    baseSpeed: 25.0,
+    floorHorizKeep: 0.43,
+    floorBounceVy: 5.75,
+    glassHorizRest: 0.56,
+    glassTangentialKeep: 0.86,
+    glassVyFactor: 0.58,
     glassVySpinKick: 0.95,
   },
   // Winner-Smash (Por 3 über Seitenwand oder Rückprall übers Netz)
   SMASH_WINNER: {
     startY: 2.68,
-    baseSpeed: 17.5,
-    floorHorizKeep: 0.76,
-    floorBounceVy: 8.5,
-    glassHorizRest: 0.68,
+    baseSpeed: 27.5,
+    floorHorizKeep: 0.46,
+    floorBounceVy: 8.40,
+    glassHorizRest: 0.66,
     glassTangentialKeep: 0.92,
     glassVyFactor: 0.68,
-    glassVySpinKick: 2.65,
-    backGlassSideKick: 1.65,
+    glassVySpinKick: 2.55,
+    backGlassSideKick: 1.75,
   },
 };
 
@@ -1334,7 +1330,7 @@ function resolveMatchProfile(
       return isCentral
         ? {
             ...MATCH_SHOT_PROFILES.SMASH_WINNER,
-            glassHorizRest: 0.96,
+            glassHorizRest: 0.94,
             backGlassSideKick: 0.2,
           }
         : MATCH_SHOT_PROFILES.SMASH_WINNER;
@@ -1385,20 +1381,21 @@ export function calculateMatchTrajectory(params: {
   const dz = pBounce.z - pStart.z;
   const horizDist = Math.max(1.5, Math.hypot(dx, dz));
 
-  let t0 = Math.max(0.45, horizDist / profile.baseSpeed);
+  let t0 = Math.max(0.30, horizDist / profile.baseSpeed);
   if (sUpper.includes("LOB")) {
-    t0 = Math.max(1.45, Math.min(1.95, horizDist / profile.baseSpeed));
+    t0 = Math.max(1.75, Math.min(2.15, horizDist / profile.baseSpeed));
   }
 
   let vy0 = (pBounce.y - pStart.y + 0.5 * GRAVITY * t0 * t0) / t0;
 
+  const minNetClearance = sUpper.includes("LOB") ? 3.2 : 1.06;
   if (Math.sign(pStart.z) !== Math.sign(pBounce.z) && pBounce.z !== pStart.z) {
     const fracNet = Math.abs(pStart.z) / Math.abs(pBounce.z - pStart.z);
-    for (let guard = 0; guard < 12; guard++) {
+    for (let guard = 0; guard < 18; guard++) {
       const tNet = t0 * fracNet;
       const yNet = pStart.y + vy0 * tNet - 0.5 * GRAVITY * tNet * tNet;
-      if (yNet >= 1.12) break;
-      t0 += 0.08;
+      if (yNet >= minNetClearance) break;
+      t0 += 0.04;
       vy0 = (pBounce.y - pStart.y + 0.5 * GRAVITY * t0 * t0) / t0;
     }
   }
@@ -1498,7 +1495,7 @@ export function calculateMatchTrajectory(params: {
         const sideKick = profile.backGlassSideKick || 0;
         const kickDir = Math.abs(vx) > 0.35 ? Math.sign(vx) : curPos.x >= 0 ? 1 : -1;
         vx = vx * profile.glassTangentialKeep + kickDir * sideKick;
-        vy = Math.max(-2.6, Math.min(7.0, vy * profile.glassVyFactor + profile.glassVySpinKick));
+        vy = Math.max(-2.6, Math.min(6.8, vy * profile.glassVyFactor + profile.glassVySpinKick));
 
         samples.push({ time: totalTime, pos: hitPos, segmentKind: "after_glass" });
         sampleAccum = 0;
@@ -1543,12 +1540,13 @@ export function calculateMatchTrajectory(params: {
           time: totalTime,
         });
 
-        const sideRest = isMesh ? 0.45 : profile.glassHorizRest;
+        // Seitenglas etwas kompakter dämpfen, damit der Ball sauber zur Mitte öffnet
+        const sideRest = isMesh ? 0.42 : profile.glassHorizRest * 0.90;
         vx = -Math.sign(curPos.x) * Math.abs(vx) * sideRest;
-        vz = vz * (isMesh ? 0.72 : profile.glassTangentialKeep);
+        vz = vz * (isMesh ? 0.70 : profile.glassTangentialKeep);
         vy = Math.max(
           -2.4,
-          Math.min(4.6, vy * profile.glassVyFactor + (isMesh ? -0.8 : profile.glassVySpinKick * 0.6))
+          Math.min(4.4, vy * profile.glassVyFactor + (isMesh ? -0.8 : profile.glassVySpinKick * 0.55))
         );
 
         samples.push({ time: totalTime, pos: hitPos, segmentKind: "after_glass" });
@@ -1645,7 +1643,10 @@ export function calculateMatchTrajectory(params: {
   const isBajadaWindow =
     glassHits.some((h) => h.wall === "back") &&
     sweetspot.y >= 1.15 &&
-    (sUpper.includes("LOB") || sUpper.includes("BAJADA") || sUpper.includes("DRIVE") || sUpper.includes("SMASH"));
+    (sUpper.includes("LOB") ||
+      sUpper.includes("BAJADA") ||
+      sUpper.includes("DRIVE") ||
+      sUpper.includes("SMASH"));
 
   const segments: TrajectorySegment[] = [
     { kind: "approach", points: approachPoints, startTime: 0, endTime: t0 },
@@ -1760,14 +1761,12 @@ export function resolveMatchIntercept(params: {
     targetZonePos.x - playerStartPos.x,
     targetZonePos.z - playerStartPos.z
   );
-  // Realistische Mindest-Anlaufzeit (verhindert unnatürliches Vorwärts-Blocken quer über den Court)
-  const minSprintTime = runDist > 0.35 ? runDist / 4.8 + 0.14 : 0;
+  // 1 Nachbarfeld (bis 2.2 m) erlaubt direkten Ausfallschritt zum Volley; lange Sprints von hinten nach vorne bleiben blockiert
+  const minSprintTime = runDist > 2.2 ? (runDist - 1.6) / 5.2 + 0.12 : 0;
 
-  // Nur Punkte auf unserer Spielhälfte (z > 0.35) in realistischer Schlaghöhe
   const playableSamples = sim.samples.filter((s) => {
     if (s.pos.z <= 0.35) return false;
     if (s.segmentKind === "approach") {
-      // Volley nur auf spielbarer Höhe & wenn zeitlich überhaupt erreichbar
       return s.pos.y >= 0.85 && s.pos.y <= 2.15 && s.time >= minSprintTime;
     }
     return s.pos.y >= 0.32 && s.pos.y <= 2.25;
@@ -1785,7 +1784,6 @@ export function resolveMatchIntercept(params: {
     };
   }
 
-  // Bevorzuge noch kommende Samples (damit „Warten bis nach der Scheibe“ funktioniert)
   const upcoming = playableSamples.filter((s) => s.time >= Math.max(0, currentBallTime - 0.08));
   const pool = upcoming.length > 0 ? upcoming : playableSamples;
 
@@ -1803,7 +1801,6 @@ export function resolveMatchIntercept(params: {
 
   for (const s of searchPool) {
     const dist2D = Math.hypot(s.pos.x - targetZonePos.x, s.pos.z - targetZonePos.z);
-    // Leichter Bonus für angenehme Schlaghöhe (~1.15m) & Bajada nach Glas
     const heightPenalty = Math.abs(s.pos.y - (s.segmentKind === "after_glass" ? 1.25 : 1.05)) * 0.22;
     const score = dist2D + heightPenalty;
     if (score < bestScore) {
@@ -1817,7 +1814,6 @@ export function resolveMatchIntercept(params: {
     bestSample.pos.z - targetZonePos.z
   );
 
-  // Wenn nicht explizit von GameLogic freigegeben, muss der Ball real im Spielerradius (~2.1m) liegen
   const reachable = isValidByGameLogic === true ? true : distAtBest <= 2.15;
 
   const clampedHitPos = bestSample.pos.clone();
@@ -1833,6 +1829,7 @@ export function resolveMatchIntercept(params: {
     isVolley: bestSample.segmentKind === "approach",
   };
 }
+
 const MATCH_ZONE_LETTERS = ["A", "B", "C", "D", "E"];
 
 function zoneIdToCourtXZ(
