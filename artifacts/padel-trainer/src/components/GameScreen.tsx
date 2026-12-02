@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Capacitor } from "@capacitor/core";
 import { Haptics } from "@capacitor/haptics";
@@ -790,6 +790,10 @@ export default function GameScreen() {
   }, [courtState]);
 
   const [phase, setPhase] = useState<GamePhase>("player_planning");
+  const phaseRef = useRef<GamePhase>(phase);
+  useEffect(() => {
+    phaseRef.current = phase;
+  }, [phase]);
 
   const [aiTarget, setAiTarget] = useState<string>("B3");
   const aiTargetRef = useRef(aiTarget);
@@ -1612,10 +1616,11 @@ export default function GameScreen() {
           setTimeout(() => {
             setShowResultOverlay(true);
           }, calcDuration + 400);
-        } else {
-          setTurnResult(null);
-          setLastShotQuality(finalAiResult as TurnResult);
+          return;
         }
+
+        setTurnResult(null);
+        setLastShotQuality(finalAiResult as TurnResult);
 
         if (progressBarRef.current) {
           progressBarRef.current.style.width = "100%";
@@ -1647,12 +1652,254 @@ export default function GameScreen() {
     isRookie,
   ]);
 
+  const interceptResolvedRef = useRef<boolean>(false);
+  const finishInterceptRef = useRef<() => void>(() => {});
+
+  const finishInterceptPhase = () => {
+    if (interceptResolvedRef.current) return;
+    interceptResolvedRef.current = true;
+
+    if (
+      turnResultRef.current === "perfect" ||
+      (turnResultRef.current && turnResultRef.current.startsWith("error"))
+    ) {
+      setPhase("player_animating");
+      setTimeout(() => setShowResultOverlay(true), 1200);
+      return;
+    }
+
+    const currentYouPos = courtStateRef.current.you;
+    const currentPartnerPos = courtStateRef.current.partner;
+
+    const interceptYouRun = commandsRef.current.you.run || currentYouPos;
+    const interceptPartnerRun = commandsRef.current.partner.run || currentPartnerPos;
+
+    // 📘 Rally-Rekorder: Spieler-Laufwege während des KI-Balls am letzten KI-Schritt ergänzen
+    const lastRallyFrame = rallyKeyframesRef.current[rallyKeyframesRef.current.length - 1];
+    if (lastRallyFrame) {
+      if (interceptYouRun !== currentYouPos) {
+        const fromY = zoneToBoardCoords(currentYouPos, "left");
+        const toY = zoneToBoardCoords(interceptYouRun, "left");
+        lastRallyFrame.drawings = [
+          ...lastRallyFrame.drawings.filter(
+            (d) => !(d.type === "arrow_run" && d.linkedItemId === "a1")
+          ),
+          {
+            id: `draw-a1-int-${Date.now()}`,
+            type: "arrow_run",
+            x1: fromY.x,
+            y1: fromY.y,
+            x2: toY.x,
+            y2: toY.y,
+            linkedItemId: "a1",
+          },
+        ];
+      }
+      if (interceptPartnerRun !== currentPartnerPos) {
+        const fromP = zoneToBoardCoords(currentPartnerPos, "left");
+        const toP = zoneToBoardCoords(interceptPartnerRun, "left");
+        lastRallyFrame.drawings = [
+          ...lastRallyFrame.drawings.filter(
+            (d) => !(d.type === "arrow_run" && d.linkedItemId === "a2")
+          ),
+          {
+            id: `draw-a2-int-${Date.now()}`,
+            type: "arrow_run",
+            x1: fromP.x,
+            y1: fromP.y,
+            x2: toP.x,
+            y2: toP.y,
+            linkedItemId: "a2",
+          },
+        ];
+      }
+    }
+
+    // 🎬 Parallelen ReplayStep mit den tatsächlichen Laufwegen nach dem Abfangen aktualisieren
+    const lastReplayStep = rallyStepsRef.current[rallyStepsRef.current.length - 1];
+    if (lastReplayStep) {
+      lastReplayStep.youAfter = interceptYouRun;
+      lastReplayStep.partnerAfter = interceptPartnerRun;
+    }
+
+    let isYouInZone = validInterceptZonesRef.current.includes(interceptYouRun);
+    let isPartnerInZone = validInterceptZonesRef.current.includes(interceptPartnerRun);
+
+    const { serverId: currentServer, isRightCourt: currentIsRight } = getServerInfo(totalPoints);
+    if (
+      courtStateRef.current.ball.type === "AUFSCHLAG" &&
+      (currentServer === "opp1" || currentServer === "opp2")
+    ) {
+      const expectedReturner = currentIsRight ? "partner" : "you";
+      if (expectedReturner === "you") {
+        isPartnerInZone = false;
+      } else {
+        isYouInZone = false;
+      }
+    }
+
+    let status: "ok" | "missed_time" | "wrong_zone" | "smash_over_head" = "ok";
+
+    if (isYouInZone || isPartnerInZone) status = "ok";
+    else if (!commandsRef.current.you.run && !commandsRef.current.partner.run)
+      status = "missed_time";
+    else status = courtStateRef.current.ball.type === "SMASH" ? "smash_over_head" : "wrong_zone";
+
+    if (status === "ok") {
+      let bestHitter = hitterId;
+      if (isYouInZone && !isPartnerInZone) bestHitter = "you";
+      else if (isPartnerInZone && !isYouInZone) bestHitter = "partner";
+      else {
+        const actualBallPos = aiTrajectoryRef.current.reboundZone || aiTargetRef.current;
+        const getColIdx = (col: string) => ["A", "B", "C", "D", "E"].indexOf(col[0]);
+        const getRowIdx = (pos: string) => parseInt(pos[1]);
+        const tCol = getColIdx(actualBallPos);
+        const tRow = getRowIdx(actualBallPos);
+
+        const distYou =
+          Math.abs(getColIdx(interceptYouRun) - tCol) +
+          Math.abs(getRowIdx(interceptYouRun) - tRow);
+        const distPartner =
+          Math.abs(getColIdx(interceptPartnerRun) - tCol) +
+          Math.abs(getRowIdx(interceptPartnerRun) - tRow);
+
+        if (distPartner < distYou) bestHitter = "partner";
+        else if (distYou < distPartner) bestHitter = "you";
+        else {
+          if (commandsRef.current.partner.run && !commandsRef.current.you.run)
+            bestHitter = "partner";
+          else if (commandsRef.current.you.run && !commandsRef.current.partner.run)
+            bestHitter = "you";
+          else bestHitter = hitterId;
+        }
+      }
+
+      // ⚡ AGILITY-MODIFIKATOR BEIM ANLAUFEN DES BALLS
+      if (staminaModeEnabled) {
+        const currentLoadout = calculateLoadoutStats();
+        const drainMult = currentLoadout.matchModifiers.staminaDrainMultiplier;
+        const rawYouDist = getZoneDist(currentYouPos, interceptYouRun);
+        const rawPartnerDist = getZoneDist(currentPartnerPos, interceptPartnerRun);
+        const youDist = Number((rawYouDist * drainMult).toFixed(1));
+        const partnerDist = Number((rawPartnerDist * drainMult).toFixed(1));
+
+        setStamina((s) => ({
+          ...s,
+          you: Math.max(0, Number((s.you - youDist).toFixed(1))),
+          partner: Math.max(0, Number((s.partner - partnerDist).toFixed(1))),
+        }));
+
+        if (drainMult < 0.95 && (rawYouDist >= 3 || rawPartnerDist >= 3)) {
+          setActiveGearBoostMsg(
+            `${t("game_agility_save_badge")} (${currentLoadout.stats.agility} AGI)`
+          );
+        }
+      }
+
+      setHitterId(bestHitter);
+      setActiveChar(bestHitter);
+      setCatchStatus(status);
+
+      const catcherZone = bestHitter === "you" ? interceptYouRun : interceptPartnerRun;
+
+      setCourtState((prev) => ({
+        ...prev,
+        you: interceptYouRun,
+        partner: interceptPartnerRun,
+        ball: { side: "left", zone: catcherZone, type: prev.ball.type },
+      }));
+
+      playSfx("hit_soft");
+
+      // 🟢 ROOKIE-HILFE: Setzt beim Übergang in die Planungsphase automatisch "C3" als provisorisches Schlagziel
+      setCommands((prev) => ({
+        you: {
+          ...prev.you,
+          run: null,
+          target: isRookie && bestHitter === "you" ? "C3" : prev.you.target,
+        },
+        partner: {
+          ...prev.partner,
+          run: null,
+          target: isRookie && bestHitter === "partner" ? "C3" : prev.partner.target,
+        },
+      }));
+      setPhase("player_planning");
+    } else {
+      let errorResult: TurnResult = "error_net";
+      let tTitle = "";
+      let message = "";
+
+      if (status === "smash_over_head") {
+        errorResult = "error_smash_over_head";
+        tTitle = t("game_err_lobbed_title");
+        message = t("game_err_lobbed_msg");
+      } else if (status === "missed_time") {
+        errorResult = "error_net";
+        tTitle = t("game_err_too_late_title");
+        message = t("game_err_too_late_msg");
+      } else {
+        errorResult = "error_wrong_zone";
+        tTitle = t("game_err_wrong_dir_title");
+        message = t("game_err_wrong_dir_msg");
+      }
+
+      playSfx("error_net");
+      playSfx("crowd_gasp");
+
+      setTurnResult(errorResult);
+      setTurnTitle(tTitle);
+      setTurnMessage(message);
+      setLastShotQuality(errorResult);
+
+      setMatchStats((prev) => ({
+        ...prev,
+        player: {
+          ...prev.player,
+          totalShots: prev.player.totalShots + 1,
+          shotsError: prev.player.shotsError + 1,
+        },
+      }));
+
+      // 🎯 Coach-Tracking: Ball im Timer nicht erlaufen (Stellungs- / Reaktionsfehler)
+      recordMatchDefenseError({
+        userId: userIdRef.current,
+        incomingShot: courtStateRef.current.ball.type,
+        reason: status,
+      });
+
+      showFlash(tTitle, "text-red-500", 2500);
+
+      const finalBallZone = aiTrajectoryRef.current.reboundZone || aiTargetRef.current;
+      setCourtState((prev) => ({
+        ...prev,
+        you: interceptYouRun,
+        partner: interceptPartnerRun,
+        ball: { side: "left", zone: finalBallZone, type: prev.ball.type },
+      }));
+
+      setPhase("player_animating");
+      setTimeout(() => {
+        setShowResultOverlay(true);
+      }, 1500);
+    }
+  };
+
+  finishInterceptRef.current = finishInterceptPhase;
+
+  const handleBallIntercepted = useCallback(() => {
+    if (phaseRef.current !== "timer_running") return;
+    finishInterceptRef.current();
+  }, []);
+
   useEffect(() => {
     if (phase !== "timer_running") return;
+    interceptResolvedRef.current = false;
     const startTime = Date.now();
     let frameId: number;
 
     const tick = () => {
+      if (interceptResolvedRef.current) return;
       const elapsed = Date.now() - startTime;
       const remaining = Math.max(0, timerDuration - elapsed);
 
@@ -1668,231 +1915,7 @@ export default function GameScreen() {
       if (remaining > 0) {
         frameId = requestAnimationFrame(tick);
       } else {
-        if (
-          turnResultRef.current === "perfect" ||
-          (turnResultRef.current && turnResultRef.current.startsWith("error"))
-        ) {
-          setPhase("player_animating");
-          setTimeout(() => setShowResultOverlay(true), 1200);
-        } else {
-          const currentYouPos = courtStateRef.current.you;
-          const currentPartnerPos = courtStateRef.current.partner;
-
-          const interceptYouRun = commandsRef.current.you.run || currentYouPos;
-          const interceptPartnerRun = commandsRef.current.partner.run || currentPartnerPos;
-
-          // 📘 Rally-Rekorder: Spieler-Laufwege während des KI-Balls am letzten KI-Schritt ergänzen
-          const lastRallyFrame =
-            rallyKeyframesRef.current[rallyKeyframesRef.current.length - 1];
-          if (lastRallyFrame) {
-            if (interceptYouRun !== currentYouPos) {
-              const fromY = zoneToBoardCoords(currentYouPos, "left");
-              const toY = zoneToBoardCoords(interceptYouRun, "left");
-              lastRallyFrame.drawings = [
-                ...lastRallyFrame.drawings.filter(
-                  (d) => !(d.type === "arrow_run" && d.linkedItemId === "a1")
-                ),
-                {
-                  id: `draw-a1-int-${Date.now()}`,
-                  type: "arrow_run",
-                  x1: fromY.x,
-                  y1: fromY.y,
-                  x2: toY.x,
-                  y2: toY.y,
-                  linkedItemId: "a1",
-                },
-              ];
-            }
-            if (interceptPartnerRun !== currentPartnerPos) {
-              const fromP = zoneToBoardCoords(currentPartnerPos, "left");
-              const toP = zoneToBoardCoords(interceptPartnerRun, "left");
-              lastRallyFrame.drawings = [
-                ...lastRallyFrame.drawings.filter(
-                  (d) => !(d.type === "arrow_run" && d.linkedItemId === "a2")
-                ),
-                {
-                  id: `draw-a2-int-${Date.now()}`,
-                  type: "arrow_run",
-                  x1: fromP.x,
-                  y1: fromP.y,
-                  x2: toP.x,
-                  y2: toP.y,
-                  linkedItemId: "a2",
-                },
-              ];
-            }
-          }
-
-          // 🎬 Parallelen ReplayStep mit den tatsächlichen Laufwegen nach dem Abfangen aktualisieren
-          const lastReplayStep = rallyStepsRef.current[rallyStepsRef.current.length - 1];
-          if (lastReplayStep) {
-            lastReplayStep.youAfter = interceptYouRun;
-            lastReplayStep.partnerAfter = interceptPartnerRun;
-          }
-
-          let isYouInZone = validInterceptZonesRef.current.includes(interceptYouRun);
-          let isPartnerInZone = validInterceptZonesRef.current.includes(interceptPartnerRun);
-
-          const { serverId: currentServer, isRightCourt: currentIsRight } =
-            getServerInfo(totalPoints);
-          if (
-            courtStateRef.current.ball.type === "AUFSCHLAG" &&
-            (currentServer === "opp1" || currentServer === "opp2")
-          ) {
-            const expectedReturner = currentIsRight ? "partner" : "you";
-            if (expectedReturner === "you") {
-              isPartnerInZone = false;
-            } else {
-              isYouInZone = false;
-            }
-          }
-
-          let status: "ok" | "missed_time" | "wrong_zone" | "smash_over_head" = "ok";
-
-          if (isYouInZone || isPartnerInZone) status = "ok";
-          else if (!commandsRef.current.you.run && !commandsRef.current.partner.run)
-            status = "missed_time";
-          else status = courtStateRef.current.ball.type === "SMASH" ? "smash_over_head" : "wrong_zone";
-
-          if (status === "ok") {
-            let bestHitter = hitterId;
-            if (isYouInZone && !isPartnerInZone) bestHitter = "you";
-            else if (isPartnerInZone && !isYouInZone) bestHitter = "partner";
-            else {
-              const actualBallPos = aiTrajectoryRef.current.reboundZone || aiTargetRef.current;
-              const getColIdx = (col: string) => ["A", "B", "C", "D", "E"].indexOf(col[0]);
-              const getRowIdx = (pos: string) => parseInt(pos[1]);
-              const tCol = getColIdx(actualBallPos);
-              const tRow = getRowIdx(actualBallPos);
-
-              const distYou =
-                Math.abs(getColIdx(interceptYouRun) - tCol) +
-                Math.abs(getRowIdx(interceptYouRun) - tRow);
-              const distPartner =
-                Math.abs(getColIdx(interceptPartnerRun) - tCol) +
-                Math.abs(getRowIdx(interceptPartnerRun) - tRow);
-
-              if (distPartner < distYou) bestHitter = "partner";
-              else if (distYou < distPartner) bestHitter = "you";
-              else {
-                if (commandsRef.current.partner.run && !commandsRef.current.you.run)
-                  bestHitter = "partner";
-                else if (commandsRef.current.you.run && !commandsRef.current.partner.run)
-                  bestHitter = "you";
-                else bestHitter = hitterId;
-              }
-            }
-
-            // ⚡ AGILITY-MODIFIKATOR BEIM ANLAUFEN DES BALLS
-            if (staminaModeEnabled) {
-              const currentLoadout = calculateLoadoutStats();
-              const drainMult = currentLoadout.matchModifiers.staminaDrainMultiplier;
-              const rawYouDist = getZoneDist(currentYouPos, interceptYouRun);
-              const rawPartnerDist = getZoneDist(currentPartnerPos, interceptPartnerRun);
-              const youDist = Number((rawYouDist * drainMult).toFixed(1));
-              const partnerDist = Number((rawPartnerDist * drainMult).toFixed(1));
-
-              setStamina((s) => ({
-                ...s,
-                you: Math.max(0, Number((s.you - youDist).toFixed(1))),
-                partner: Math.max(0, Number((s.partner - partnerDist).toFixed(1))),
-              }));
-
-              if (drainMult < 0.95 && (rawYouDist >= 3 || rawPartnerDist >= 3)) {
-                setActiveGearBoostMsg(
-                  `${t("game_agility_save_badge")} (${currentLoadout.stats.agility} AGI)`
-                );
-              }
-            }
-
-            setHitterId(bestHitter);
-            setActiveChar(bestHitter);
-            setCatchStatus(status);
-
-            const catcherZone = bestHitter === "you" ? interceptYouRun : interceptPartnerRun;
-
-            setCourtState((prev) => ({
-              ...prev,
-              you: interceptYouRun,
-              partner: interceptPartnerRun,
-              ball: { side: "left", zone: catcherZone, type: prev.ball.type },
-            }));
-
-            playSfx("hit_soft");
-
-            // 🟢 ROOKIE-HILFE: Setzt beim Übergang in die Planungsphase automatisch "C3" als provisorisches Schlagziel
-            setCommands((prev) => ({
-              you: {
-                ...prev.you,
-                run: null,
-                target: isRookie && bestHitter === "you" ? "C3" : prev.you.target,
-              },
-              partner: {
-                ...prev.partner,
-                run: null,
-                target: isRookie && bestHitter === "partner" ? "C3" : prev.partner.target,
-              },
-            }));
-            setPhase("player_planning");
-          } else {
-            let errorResult: TurnResult = "error_net";
-            let tTitle = "";
-            let message = "";
-
-            if (status === "smash_over_head") {
-              errorResult = "error_smash_over_head";
-              tTitle = t("game_err_lobbed_title");
-              message = t("game_err_lobbed_msg");
-            } else if (status === "missed_time") {
-              errorResult = "error_net";
-              tTitle = t("game_err_too_late_title");
-              message = t("game_err_too_late_msg");
-            } else {
-              errorResult = "error_wrong_zone";
-              tTitle = t("game_err_wrong_dir_title");
-              message = t("game_err_wrong_dir_msg");
-            }
-
-            playSfx("error_net");
-            playSfx("crowd_gasp");
-
-            setTurnResult(errorResult);
-            setTurnTitle(tTitle);
-            setTurnMessage(message);
-            setLastShotQuality(errorResult);
-
-            setMatchStats((prev) => ({
-              ...prev,
-              player: {
-                ...prev.player,
-                totalShots: prev.player.totalShots + 1,
-                shotsError: prev.player.shotsError + 1,
-              },
-            }));
-
-            // 🎯 Coach-Tracking: Ball im Timer nicht erlaufen (Stellungs- / Reaktionsfehler)
-            recordMatchDefenseError({
-              userId: userIdRef.current,
-              incomingShot: courtStateRef.current.ball.type,
-              reason: status,
-            });
-
-            showFlash(tTitle, "text-red-500", 2500);
-
-            const finalBallZone = aiTrajectoryRef.current.reboundZone || aiTargetRef.current;
-            setCourtState((prev) => ({
-              ...prev,
-              you: interceptYouRun,
-              partner: interceptPartnerRun,
-              ball: { side: "left", zone: finalBallZone, type: prev.ball.type },
-            }));
-
-            setPhase("player_animating");
-            setTimeout(() => {
-              setShowResultOverlay(true);
-            }, 1500);
-          }
-        }
+        finishInterceptRef.current();
       }
     };
     frameId = requestAnimationFrame(tick);
@@ -4271,6 +4294,9 @@ export default function GameScreen() {
                 : null
             }
             timerDuration={timerDuration}
+            validInterceptZones={validInterceptZones}
+            aiTrajectory={aiTrajectory}
+            onBallIntercepted={handleBallIntercepted}
             onZoneClick={(id) => {
               if (phase === "player_planning" && activeChar === hitterId)
                 updateCommand(activeChar, { target: id });

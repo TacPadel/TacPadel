@@ -424,6 +424,20 @@ export interface Props {
 
   partnerId?: string | null;
   racketId?: string | null;
+
+  validInterceptZones?: string[];
+  aiTrajectory?: {
+    impactZone: string;
+    reboundZone: string | null;
+    isWallHit: boolean;
+  };
+  onBallIntercepted?: (info: {
+    segmentKind: "approach" | "to_glass" | "after_glass" | "por_exit";
+    hitHeight: number;
+    isBajadaWindow: boolean;
+    isAfterGlass: boolean;
+    isVolley: boolean;
+  }) => void;
 }
 
 export default function ScenarioCourt3D(props: Props) {

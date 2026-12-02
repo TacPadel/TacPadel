@@ -1,6 +1,6 @@
 import React, { Suspense, useMemo, useRef, useEffect, useState, useCallback, memo } from "react";
 import * as THREE from "three";
-import { Plane, Html, QuadraticBezierLine, Ring, Edges, Text, useGLTF } from "@react-three/drei";
+import { Plane, Html, QuadraticBezierLine, Line, Ring, Edges, Text, useGLTF } from "@react-three/drei";
 import { useFrame } from "@react-three/fiber";
 import { Props } from "./ScenarioCourt3D";
 import { useTranslation } from "../../lib/i18n";
@@ -14,6 +14,14 @@ import {
   resolveRacketItem,
   resolveSkinAsset,
 } from "../../lib/loadout";
+import {
+  calculateMatchTrajectory,
+  resolveMatchIntercept,
+  sampleMatchTrajectoryAtTime,
+  type MatchInterceptInfo,
+  type MatchOutcome,
+  type MatchTrajectoryResult,
+} from "../../lib/glassPhysics";
 import AnimatedPadelPlayer, {
   mapShotTypeToPlayerAction,
   preloadAnimatedPartner,
@@ -55,10 +63,13 @@ function getZoneCenter3D(side: "left" | "right", zoneId: string): THREE.Vector3 
 
   const letterIdx = LETTERS.indexOf(zoneId[0].toUpperCase());
   const num = parseInt(zoneId[1]);
-  const x = -5 + (letterIdx * 2) + 1;
+  const x = -5 + letterIdx * 2 + 1;
   let z = 0;
-  if (side === "left") { z = 10 - (num * 2) + 1; }
-  else { z = -10 + (num * 2) - 1; }
+  if (side === "left") {
+    z = 10 - num * 2 + 1;
+  } else {
+    z = -10 + num * 2 - 1;
+  }
 
   return new THREE.Vector3(x, 0.02, z);
 }
@@ -99,108 +110,23 @@ function getChasingOpponent(
   return dist2 < dist1 ? "opp2" : "opp1";
 }
 
-function getShotParameters(schlagTyp: string) {
+function getShotColor(schlagTyp: string): string {
   const sType = (schlagTyp || "").toUpperCase();
-
-  if (sType.includes("LOB")) return { bogenHoehe: 9.0, powerMultiplier: 0.10, defaultColor: "#34d399" };
-  if (sType.includes("CHIQUITA")) return { bogenHoehe: 3.0, powerMultiplier: 0.15, defaultColor: "#34d399" };
-  if (sType.includes("SMASH")) return { bogenHoehe: 0.4, powerMultiplier: 1.0, defaultColor: "#ef4444" };
-  if (sType.includes("BAJADA")) return { bogenHoehe: 0.4, powerMultiplier: 0.4, defaultColor: "#f97316" };
-  if (sType.includes("VIBORA")) return { bogenHoehe: 0.5, powerMultiplier: 0.35, defaultColor: "#f97316" };
-  if (sType.includes("BANDEJA")) return { bogenHoehe: 0.7, powerMultiplier: 0.25, defaultColor: "#f97316" };
-  if (sType.includes("VOLLEY")) return { bogenHoehe: 0.5, powerMultiplier: 0.25, defaultColor: "#34d399" };
-  if (sType.includes("BLOCK")) return { bogenHoehe: 0.5, powerMultiplier: 0.1, defaultColor: "#34d399" };
-  if (sType.includes("DRIVE")) return { bogenHoehe: 1.2, powerMultiplier: 0.25, defaultColor: "#34d399" };
-  if (sType.includes("AUFSCHLAG")) return { bogenHoehe: 1.5, powerMultiplier: 0.3, defaultColor: "#34d399" };
-
-  return { bogenHoehe: 1.2, powerMultiplier: 0.25, defaultColor: "#ffffff" };
-}
-
-function calculatePreviewTrajectory(startPos: THREE.Vector3, targetPos: THREE.Vector3, schlagTyp: string) {
-  const { bogenHoehe, powerMultiplier } = getShotParameters(schlagTyp);
-  const sType = (schlagTyp || "").toUpperCase();
-  const segments: { start: THREE.Vector3, mid: THREE.Vector3, end: THREE.Vector3 }[] = [];
-
-  const pStart = new THREE.Vector3(startPos.x, 1.5, startPos.z);
-  const p1stBounce = new THREE.Vector3(targetPos.x, 0.1, targetPos.z);
-
-  const midY = Math.max(pStart.y, p1stBounce.y) + bogenHoehe;
-  const mid1 = new THREE.Vector3((pStart.x + p1stBounce.x) / 2, midY, (pStart.z + p1stBounce.z) / 2);
-  segments.push({ start: pStart, mid: mid1, end: p1stBounce });
-
-  let dx = p1stBounce.x - pStart.x;
-  let dz = p1stBounce.z - pStart.z;
-  const distStartBounce = Math.sqrt(dx * dx + dz * dz);
-  if (distStartBounce > 0) { dx /= distStartBounce; dz /= distStartBounce; }
-
-  let remainingDist = distStartBounce * powerMultiplier;
-  if (remainingDist < 1.5) remainingDist = 1.5;
-  if (sType.includes("SMASH")) remainingDist += 2.0;
-
-  let curX = p1stBounce.x;
-  let curZ = p1stBounce.z;
-  let curY = 0.1;
-  let lastPoint = p1stBounce.clone();
-
-  let safeGuard = 0;
-
-  while (remainingDist > 0.05 && safeGuard < 3) {
-    safeGuard++;
-    let tX = Infinity, tZ = Infinity;
-
-    if (dx > 0.001) tX = (4.95 - curX) / dx;
-    else if (dx < -0.001) tX = (-4.95 - curX) / dx;
-
-    if (dz > 0.001) tZ = (9.95 - curZ) / dz;
-    else if (dz < -0.001) tZ = (-9.95 - curZ) / dz;
-
-    let tMin = Math.min(tX, tZ);
-
-    if (tMin < remainingDist && tMin > 0.01) {
-      curX += tMin * dx; curZ += tMin * dz;
-      curY = Math.min(3.5, curY + tMin * (sType.includes("SMASH") ? 0.7 : 0.3));
-
-      let pWall = new THREE.Vector3(curX, curY, curZ);
-
-      let dist = lastPoint.distanceTo(pWall);
-      let mid = new THREE.Vector3((lastPoint.x + pWall.x) / 2, Math.max(lastPoint.y, pWall.y) + Math.min(0.2, dist * 0.1), (lastPoint.z + pWall.z) / 2);
-
-      segments.push({ start: lastPoint.clone(), mid: mid.clone(), end: pWall.clone() });
-
-      lastPoint = pWall;
-      remainingDist -= tMin;
-
-      if (tMin === tX) { dx = -dx; curX = curX > 0 ? 4.9 : -4.9; }
-      if (tMin === tZ) { dz = -dz; curZ = curZ > 0 ? 9.9 : -9.9; }
-
-      remainingDist *= 0.8;
-    } else {
-      curX += remainingDist * dx; curZ += remainingDist * dz; curY = 0.1;
-      let pFloor = new THREE.Vector3(curX, curY, curZ);
-
-      let dist = lastPoint.distanceTo(pFloor);
-      let arcMidY = (lastPoint.y + pFloor.y) / 2;
-      arcMidY += (lastPoint.y < 0.2) ? Math.min(0.6, dist * 0.3) : Math.min(0.3, dist * 0.15);
-
-      let mid = new THREE.Vector3((lastPoint.x + pFloor.x) / 2, arcMidY, (lastPoint.z + pFloor.z) / 2);
-      segments.push({ start: lastPoint.clone(), mid: mid.clone(), end: pFloor.clone() });
-
-      lastPoint = pFloor;
-      remainingDist = 0;
-    }
+  if (sType.includes("SMASH")) return "#ef4444";
+  if (sType.includes("BAJADA") || sType.includes("VIBORA") || sType.includes("BANDEJA")) {
+    return "#f97316";
   }
-
-  if (lastPoint.y > 0.15) {
-    let fallbackX = Math.max(-4.95, Math.min(4.95, lastPoint.x + dx * 1.5));
-    let fallbackZ = Math.max(-9.95, Math.min(9.95, lastPoint.z + dz * 1.5));
-    let pFloor = new THREE.Vector3(fallbackX, 0.1, fallbackZ);
-
-    let dist = lastPoint.distanceTo(pFloor);
-    let mid = new THREE.Vector3((lastPoint.x + pFloor.x) / 2, lastPoint.y + Math.min(0.3, dist * 0.2), (lastPoint.z + pFloor.z) / 2);
-    segments.push({ start: lastPoint, mid: mid, end: pFloor });
+  if (
+    sType.includes("LOB") ||
+    sType.includes("CHIQUITA") ||
+    sType.includes("VOLLEY") ||
+    sType.includes("BLOCK") ||
+    sType.includes("DRIVE") ||
+    sType.includes("AUFSCHLAG")
+  ) {
+    return "#34d399";
   }
-
-  return segments;
+  return "#ffffff";
 }
 
 const AnimatedBall = memo(function AnimatedBall({
@@ -211,9 +137,13 @@ const AnimatedBall = memo(function AnimatedBall({
   isNetCrash,
   isWallDirectCrash,
   flightTimeMs,
-  isCaughtInAir,
   isCinematicMode,
   launchDelaySec = 0,
+  matchSim,
+  interceptInfo,
+  isTimerPhase,
+  ballSimTimeRef,
+  onIntercepted,
 }: {
   startPos: THREE.Vector3;
   targetPos: THREE.Vector3 | null;
@@ -222,23 +152,36 @@ const AnimatedBall = memo(function AnimatedBall({
   isNetCrash?: boolean;
   isWallDirectCrash?: boolean;
   flightTimeMs?: number;
-  isCaughtInAir?: boolean;
   isCinematicMode?: boolean;
   launchDelaySec?: number;
+  matchSim: MatchTrajectoryResult | null;
+  interceptInfo: MatchInterceptInfo | null;
+  isTimerPhase?: boolean;
+  ballSimTimeRef: React.MutableRefObject<number>;
+  onIntercepted?: (info: MatchInterceptInfo) => void;
 }) {
   const ballRef = useRef<THREE.Mesh>(null);
-  const distanceRef = useRef(0);
-  const delayTimer = useRef(0);
+  const errorProgressRef = useRef(0);
+  const delayTimerRef = useRef(0);
+  const hasInterceptedRef = useRef(false);
 
-  React.useEffect(() => {
-    distanceRef.current = 0;
-    delayTimer.current = 0;
-  }, [startPos.x, startPos.z, targetPos?.x, targetPos?.z, isAnimating]);
+  // Live-Refs, damit ein Laufziel-Klick den Ballflug nicht zurücksetzt
+  const interceptRef = useRef<MatchInterceptInfo | null>(interceptInfo);
+  interceptRef.current = interceptInfo;
+  const onInterceptedRef = useRef(onIntercepted);
+  onInterceptedRef.current = onIntercepted;
 
-  const { curves, lengths, totalLength, effectiveLength } = useMemo(() => {
-    if (!targetPos) return { curves: [], lengths: [], totalLength: 0, effectiveLength: 0 };
+  useEffect(() => {
+    ballSimTimeRef.current = 0;
+    errorProgressRef.current = 0;
+    delayTimerRef.current = 0;
+    hasInterceptedRef.current = false;
+  }, [startPos.x, startPos.z, targetPos?.x, targetPos?.z, schlagTyp, isAnimating, ballSimTimeRef]);
 
-    const { bogenHoehe, powerMultiplier } = getShotParameters(schlagTyp);
+  // Sonder-Kurven für Netz- und Direkte-Wand-Fehler beibehalten
+  const errorCurves = useMemo(() => {
+    if (!targetPos || (!isNetCrash && !isWallDirectCrash)) return null;
+
     const sType = (schlagTyp || "").toUpperCase();
     const resultCurves: THREE.QuadraticBezierCurve3[] = [];
 
@@ -255,8 +198,7 @@ const AnimatedBall = memo(function AnimatedBall({
       resultCurves.push(new THREE.QuadraticBezierCurve3(pStart, mid1, pNet));
       const mid2 = new THREE.Vector3((pNet.x + pFloor.x) / 2, 0.3, (pNet.z + pFloor.z) / 2);
       resultCurves.push(new THREE.QuadraticBezierCurve3(pNet, mid2, pFloor));
-    }
-    else if (isWallDirectCrash) {
+    } else if (isWallDirectCrash) {
       const targetZ = startPos.z > 0 ? -10 : 10;
       const zDist = targetZ - startPos.z;
       const targetZDist = targetPos.z - startPos.z;
@@ -266,179 +208,118 @@ const AnimatedBall = memo(function AnimatedBall({
       wallX = Math.max(-5, Math.min(5, wallX));
 
       const hitHeight = sType.includes("LOB") ? 3.5 : 1.2;
+      const bogen = sType.includes("LOB") ? 7.0 : 1.8;
       const pStart = new THREE.Vector3(startPos.x, 1.5, startPos.z);
       const pWall = new THREE.Vector3(wallX, hitHeight, targetZ);
       const pFloor = new THREE.Vector3(wallX, 0.1, targetZ > 0 ? 8.5 : -8.5);
 
-      const mid1 = new THREE.Vector3((pStart.x + pWall.x) / 2, Math.max(hitHeight, bogenHoehe), (pStart.z + pWall.z) / 2);
+      const mid1 = new THREE.Vector3(
+        (pStart.x + pWall.x) / 2,
+        Math.max(hitHeight, bogen),
+        (pStart.z + pWall.z) / 2
+      );
       resultCurves.push(new THREE.QuadraticBezierCurve3(pStart, mid1, pWall));
-      const mid2 = new THREE.Vector3((pWall.x + pFloor.x) / 2, hitHeight / 2, (pWall.z + pFloor.z) / 2);
+      const mid2 = new THREE.Vector3(
+        (pWall.x + pFloor.x) / 2,
+        hitHeight / 2,
+        (pWall.z + pFloor.z) / 2
+      );
       resultCurves.push(new THREE.QuadraticBezierCurve3(pWall, mid2, pFloor));
     }
-    else {
-      const pStart = new THREE.Vector3(startPos.x, 1.5, startPos.z);
-      const finalTargetY = isCaughtInAir ? 1.2 : 0.1;
-      const p1stBounce = new THREE.Vector3(targetPos.x, finalTargetY, targetPos.z);
 
-      const midY = Math.max(pStart.y, p1stBounce.y) + bogenHoehe;
-      const mid1 = new THREE.Vector3((pStart.x + p1stBounce.x) / 2, midY, (pStart.z + p1stBounce.z) / 2);
-      resultCurves.push(new THREE.QuadraticBezierCurve3(pStart, mid1, p1stBounce));
-
-      if (!isCaughtInAir) {
-        let dx = p1stBounce.x - pStart.x;
-        let dz = p1stBounce.z - pStart.z;
-        const distStartBounce = Math.sqrt(dx * dx + dz * dz);
-
-        if (distStartBounce > 0) { dx /= distStartBounce; dz /= distStartBounce; }
-
-        let remainingDist = distStartBounce * powerMultiplier;
-        if (remainingDist < 1.5) remainingDist = 1.5;
-        if (sType.includes("SMASH")) remainingDist += 2.0;
-
-        let curX = p1stBounce.x;
-        let curZ = p1stBounce.z;
-        let curY = 0.1;
-        let lastPoint = p1stBounce.clone();
-
-        let safeGuard = 0;
-
-        while (remainingDist > 0.05 && safeGuard < 3) {
-          safeGuard++;
-          let tX = Infinity, tZ = Infinity;
-          if (dx > 0.001) tX = (4.95 - curX) / dx;
-          else if (dx < -0.001) tX = (-4.95 - curX) / dx;
-          if (dz > 0.001) tZ = (9.95 - curZ) / dz;
-          else if (dz < -0.001) tZ = (-9.95 - curZ) / dz;
-
-          let tMin = Math.min(tX, tZ);
-
-          if (tMin < remainingDist && tMin > 0.01) {
-            curX += tMin * dx; curZ += tMin * dz;
-            curY = Math.min(3.5, curY + tMin * (sType.includes("SMASH") ? 0.7 : 0.3));
-
-            let pWall = new THREE.Vector3(curX, curY, curZ);
-
-            let dist = lastPoint.distanceTo(pWall);
-            let mid = new THREE.Vector3((lastPoint.x + pWall.x) / 2, Math.max(lastPoint.y, pWall.y) + Math.min(0.2, dist * 0.1), (lastPoint.z + pWall.z) / 2);
-
-            resultCurves.push(new THREE.QuadraticBezierCurve3(lastPoint, mid, pWall));
-
-            lastPoint = pWall;
-            remainingDist -= tMin;
-
-            if (tMin === tX) { dx = -dx; curX = curX > 0 ? 4.9 : -4.9; }
-            if (tMin === tZ) { dz = -dz; curZ = curZ > 0 ? 9.9 : -9.9; }
-
-            remainingDist *= 0.8;
-          } else {
-            curX += remainingDist * dx; curZ += remainingDist * dz; curY = 0.1;
-            let pFloor = new THREE.Vector3(curX, curY, curZ);
-
-            let dist = lastPoint.distanceTo(pFloor);
-            let arcMidY = (lastPoint.y + pFloor.y) / 2;
-            arcMidY += (lastPoint.y < 0.2) ? Math.min(0.6, dist * 0.3) : Math.min(0.3, dist * 0.15);
-
-            let mid = new THREE.Vector3((lastPoint.x + pFloor.x) / 2, arcMidY, (lastPoint.z + pFloor.z) / 2);
-
-            resultCurves.push(new THREE.QuadraticBezierCurve3(lastPoint, mid, pFloor));
-
-            lastPoint = pFloor;
-            remainingDist = 0;
-          }
-        }
-
-        if (lastPoint.y > 0.15) {
-          let fallbackX = Math.max(-4.95, Math.min(4.95, lastPoint.x + dx * 1.5));
-          let fallbackZ = Math.max(-9.95, Math.min(9.95, lastPoint.z + dz * 1.5));
-          let pFloor = new THREE.Vector3(fallbackX, 0.1, fallbackZ);
-
-          let dist = lastPoint.distanceTo(pFloor);
-          let mid = new THREE.Vector3((lastPoint.x + pFloor.x) / 2, lastPoint.y + Math.min(0.3, dist * 0.2), (lastPoint.z + pFloor.z) / 2);
-          resultCurves.push(new THREE.QuadraticBezierCurve3(lastPoint, mid, pFloor));
-        }
-      }
-    }
-
-    const friction = [1.0, 0.65, 0.45, 0.35];
-    let effectiveLen = 0;
-
-    const lens = resultCurves.map((c, idx) => {
-      const l = c.getLength();
-      effectiveLen += l / friction[Math.min(idx, 3)];
-      return l;
-    });
-
-    const tLen = lens.reduce((sum, val) => sum + val, 0);
-
-    return { curves: resultCurves, lengths: lens, totalLength: tLen, effectiveLength: effectiveLen };
-  }, [startPos.x, startPos.z, targetPos?.x, targetPos?.z, schlagTyp, isNetCrash, isWallDirectCrash, isCaughtInAir]);
+    const lens = resultCurves.map((c) => c.getLength());
+    const totalLen = lens.reduce((a, b) => a + b, 0);
+    return { curves: resultCurves, lengths: lens, totalLen };
+  }, [startPos.x, startPos.z, targetPos?.x, targetPos?.z, schlagTyp, isNetCrash, isWallDirectCrash]);
 
   useFrame((_, delta) => {
     if (!ballRef.current) return;
     const safeDelta = Math.min(delta, 0.1);
 
-    if (isAnimating && curves.length > 0 && effectiveLength > 0) {
-      const effectiveDelay = isCinematicMode ? 1.3 : launchDelaySec;
-      if (effectiveDelay > 0 && delayTimer.current < effectiveDelay) {
-        delayTimer.current += safeDelta;
-        ballRef.current.position.set(startPos.x, 1.5, startPos.z);
-        return;
-      }
+    if (!isAnimating || !targetPos) {
+      ballSimTimeRef.current = 0;
+      errorProgressRef.current = 0;
+      delayTimerRef.current = 0;
+      hasInterceptedRef.current = false;
+      const restY = matchSim?.samples[0]?.pos.y ?? 1.4;
+      ballRef.current.position.set(startPos.x, restY, startPos.z);
+      return;
+    }
 
-      const rawBaseTime = (flightTimeMs || 5000) / 1000;
-      const adjustedBaseTime = Math.max(0.8, rawBaseTime - (isCinematicMode ? 0 : launchDelaySec));
-      const timeInSeconds = Math.max(adjustedBaseTime, curves.length * 0.52);
-      const baseSpeed = effectiveLength / timeInSeconds;
+    const effectiveDelay = isCinematicMode ? 1.3 : launchDelaySec;
+    if (effectiveDelay > 0 && delayTimerRef.current < effectiveDelay) {
+      delayTimerRef.current += safeDelta;
+      const restY = matchSim?.samples[0]?.pos.y ?? 1.4;
+      ballRef.current.position.set(startPos.x, restY, startPos.z);
+      return;
+    }
 
-      let traveledForIndex = 0;
-      let currentCurveIndex = 0;
-      for (let i = 0; i < curves.length; i++) {
-        if (distanceRef.current <= traveledForIndex + lengths[i] || i === curves.length - 1) {
-          currentCurveIndex = i;
+    // 1. Fehler-Kurve (Netz / Direkt-Wand)
+    if (errorCurves && errorCurves.totalLen > 0) {
+      const durationSec = Math.max(1.4, ((flightTimeMs || 3000) / 1000) - effectiveDelay);
+      errorProgressRef.current = Math.min(
+        errorCurves.totalLen,
+        errorProgressRef.current + (errorCurves.totalLen / durationSec) * safeDelta
+      );
+
+      let acc = 0;
+      for (let i = 0; i < errorCurves.curves.length; i++) {
+        const l = errorCurves.lengths[i];
+        if (errorProgressRef.current <= acc + l || i === errorCurves.curves.length - 1) {
+          const t = l > 0 ? Math.max(0, Math.min(1, (errorProgressRef.current - acc) / l)) : 1;
+          ballRef.current.position.copy(errorCurves.curves[i].getPointAt(t));
           break;
         }
-        traveledForIndex += lengths[i];
+        acc += l;
       }
+      return;
+    }
 
-      const standardFriction = [1.0, 0.65, 0.45, 0.35];
-      let currentFriction = standardFriction[Math.min(currentCurveIndex, 3)];
+    // 2. Echte 3D-GlassPhysics-Flugbahn
+    if (!matchSim) return;
 
-      if (isCinematicMode) {
-        if (currentCurveIndex >= 2) currentFriction = 0.20;
-        else if (currentCurveIndex === 1) currentFriction = 0.40;
-      }
+    const activeIntercept = interceptRef.current;
 
-      const currentSpeed = baseSpeed * currentFriction;
-
-      distanceRef.current += currentSpeed * safeDelta;
-      let currentDist = distanceRef.current;
-
-      if (currentDist >= totalLength) {
-        currentDist = totalLength;
-      }
-
-      let traveledForPos = 0;
-      for (let i = 0; i < curves.length; i++) {
-        const curveLen = lengths[i];
-        if (currentDist <= traveledForPos + curveLen || i === curves.length - 1) {
-          let t = curveLen === 0 ? 1 : (currentDist - traveledForPos) / curveLen;
-          t = Math.max(0, Math.min(1, t));
-
-          const position = curves[i].getPointAt(t);
-          ballRef.current.position.copy(position);
-          break;
-        }
-        traveledForPos += curveLen;
+    // Tempo-Steuerung:
+    // - Während Lesephase (timer_running ohne gültigen Klick): ruhige Taktik-Zeitlupe passend zur Timer-Dauer
+    // - Nach gültigem Laufziel-Klick: synchrones Echtzeit-Tempo (1.0x) bis zum exakten Treffpunkt
+    // - Bei eigenem Schlag / Winner: realistisches Match-Tempo (~0.82x, leicht gedehnt für gute Lesbarkeit)
+    let timeScale = 0.85;
+    if (isCinematicMode) {
+      timeScale = 0.55;
+    } else if (isTimerPhase) {
+      if (activeIntercept?.canIntercept) {
+        timeScale = 1.0;
+      } else {
+        const availableSec = Math.max(2.2, ((flightTimeMs || 3800) / 1000) - effectiveDelay);
+        timeScale = Math.max(0.28, Math.min(0.65, matchSim.totalDuration / availableSec));
       }
     } else {
-      distanceRef.current = 0;
-      delayTimer.current = 0;
-      ballRef.current.position.set(startPos.x, 1.5, startPos.z);
+      const availableSec = Math.max(1.4, ((flightTimeMs || 3000) / 1000) - effectiveDelay);
+      timeScale = Math.max(0.65, Math.min(1.05, matchSim.totalDuration / availableSec));
     }
+
+    const nextSimTime = ballSimTimeRef.current + safeDelta * timeScale;
+
+    // Dynamischer Stopp exakt am gewählten Treffpunkt (Volley / Vor Scheibe / Nach Scheibe / Bajada)
+    if (isTimerPhase && activeIntercept?.canIntercept && nextSimTime >= activeIntercept.interceptTime) {
+      ballSimTimeRef.current = activeIntercept.interceptTime;
+      ballRef.current.position.copy(activeIntercept.interceptPos);
+
+      if (!hasInterceptedRef.current) {
+        hasInterceptedRef.current = true;
+        onInterceptedRef.current?.(activeIntercept);
+      }
+      return;
+    }
+
+    ballSimTimeRef.current = Math.min(matchSim.totalDuration, nextSimTime);
+    const sampled = sampleMatchTrajectoryAtTime(matchSim, ballSimTimeRef.current);
+    ballRef.current.position.copy(sampled.pos);
   });
 
   return (
-    <mesh ref={ballRef} position={[startPos.x, 1.5, startPos.z]}>
+    <mesh ref={ballRef} position={[startPos.x, 1.4, startPos.z]}>
       <sphereGeometry args={[0.09, 16, 16]} />
       <meshStandardMaterial color="#ccff00" emissive="#ccff00" emissiveIntensity={5} />
       <pointLight color="#ccff00" intensity={1.4} distance={2.5} />
@@ -516,7 +397,6 @@ const Real3DPlayer = memo(function Real3DPlayer({
   const activeShotRef = useRef<PlayerAction | null>(null);
   const hasNotifiedArrivalRef = useRef(!snapImmediate);
 
-  // Zielposition synchron aktualisieren, damit useFrame keinen Frame lang gegen das alte Ziel prüft
   targetPosRef.current.set(position.x, 0, position.z);
   if (snapImmediate) {
     hasNotifiedArrivalRef.current = false;
@@ -586,7 +466,6 @@ const Real3DPlayer = memo(function Real3DPlayer({
     const dz = target.z - group.position.z;
     const dist = Math.hypot(dx, dz);
 
-    // Phase 1: Hitter bleibt bis kurz nach Treffpunkt am Schlagort stehen
     if (shotHoldTimerRef.current > 0) {
       shotHoldTimerRef.current = Math.max(0, shotHoldTimerRef.current - safeDelta);
       if (isMovingRef.current) {
@@ -603,7 +482,6 @@ const Real3DPlayer = memo(function Real3DPlayer({
       return;
     }
 
-    // Phase 1b: Kurze Reaktionszeit für verteidigende Gegner bis zum Treffpunkt des Spielers
     if (moveDelayTimerRef.current > 0) {
       moveDelayTimerRef.current = Math.max(0, moveDelayTimerRef.current - safeDelta);
       if (isMovingRef.current) {
@@ -613,7 +491,6 @@ const Real3DPlayer = memo(function Real3DPlayer({
       return;
     }
 
-    // Phase 2: Nach Treffpunkt sofort in die Lauf-Animation wechseln, falls eine neue Zielzone ansteht
     if (dist > 0.12 && activeShotRef.current) {
       activeShotRef.current = null;
       setActiveShot(null);
@@ -649,7 +526,6 @@ const Real3DPlayer = memo(function Real3DPlayer({
     }
 
     if (modelYawRef.current) {
-      // Beim Laufen klar in Laufrichtung drehen, am Ziel wieder zum Netz ausrichten
       const desiredYaw = !activeShotRef.current && movingNow ? Math.atan2(dx, dz) : baseRotationY;
       let diff = desiredYaw - modelYawRef.current.rotation.y;
       while (diff > Math.PI) diff -= Math.PI * 2;
@@ -662,7 +538,7 @@ const Real3DPlayer = memo(function Real3DPlayer({
   const actionSpeed = activeShot
     ? SHOT_ANIMATION_SPEED
     : moveSpeedMps < COURT_RUN_SPEED_MPS
-    ? 1.0
+    ? Math.max(0.85, (moveSpeedMps / COURT_RUN_SPEED_MPS) * WALK_ANIMATION_SPEED)
     : WALK_ANIMATION_SPEED;
 
   const isInteractive = onClick && !disabled;
@@ -672,17 +548,29 @@ const Real3DPlayer = memo(function Real3DPlayer({
   if (type === "PTNER") baseColor = "#06b6d4";
 
   const auraColor = useMemo(() => new THREE.Color(baseColor), [baseColor]);
-
   const modelKey = modelUrl || partnerId || "default";
 
   return (
     <group
       ref={groupRef}
       onClick={(e) => {
-        if (isInteractive) { e.stopPropagation(); onClick(); }
+        if (isInteractive) {
+          e.stopPropagation();
+          onClick();
+        }
       }}
-      onPointerOver={(e) => { if (isInteractive) { e.stopPropagation(); document.body.style.cursor = 'pointer'; } }}
-      onPointerOut={(e) => { if (isInteractive) { e.stopPropagation(); document.body.style.cursor = 'default'; } }}
+      onPointerOver={(e) => {
+        if (isInteractive) {
+          e.stopPropagation();
+          document.body.style.cursor = "pointer";
+        }
+      }}
+      onPointerOut={(e) => {
+        if (isInteractive) {
+          e.stopPropagation();
+          document.body.style.cursor = "default";
+        }
+      }}
     >
       <Ring args={[0.45, 0.5, 24]} rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.02, 0]}>
         <meshBasicMaterial color={baseColor} side={THREE.DoubleSide} transparent opacity={isGlowing ? 1 : 0.15} />
@@ -776,12 +664,18 @@ const Real3DPlayer = memo(function Real3DPlayer({
       </mesh>
 
       {!hidePlayerLabels && (
-        <Html position={[0, 2.55, 0]} center style={{ pointerEvents: 'none' }}>
-          <div className={`px-1.5 py-[1px] rounded border flex items-center justify-center whitespace-nowrap shadow-sm backdrop-blur-sm transition-all ${isGlowing ? 'scale-105 opacity-100' : 'scale-100 opacity-85'} ${
-            type === "DU" ? "bg-purple-950/65 border-purple-500/80 text-purple-100" :
-            type === "PTNER" ? "bg-cyan-950/65 border-cyan-500/80 text-cyan-100" :
-            "bg-red-950/65 border-red-500/80 text-red-100"
-          }`}>
+        <Html position={[0, 2.55, 0]} center style={{ pointerEvents: "none" }}>
+          <div
+            className={`px-1.5 py-[1px] rounded border flex items-center justify-center whitespace-nowrap shadow-sm backdrop-blur-sm transition-all ${
+              isGlowing ? "scale-105 opacity-100" : "scale-100 opacity-85"
+            } ${
+              type === "DU"
+                ? "bg-purple-950/65 border-purple-500/80 text-purple-100"
+                : type === "PTNER"
+                ? "bg-cyan-950/65 border-cyan-500/80 text-cyan-100"
+                : "bg-red-950/65 border-red-500/80 text-red-100"
+            }`}
+          >
             <span className="text-[7.5px] sm:text-[8.5px] leading-tight font-extrabold tracking-wider uppercase max-w-[68px] truncate drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]">
               {label}
             </span>
@@ -790,7 +684,7 @@ const Real3DPlayer = memo(function Real3DPlayer({
       )}
 
       {!hidePlayerLabels && isHitter && !disabled && (
-        <Html position={[0, 3.15, 0]} center style={{ pointerEvents: 'none' }}>
+        <Html position={[0, 3.15, 0]} center style={{ pointerEvents: "none" }}>
           <div className="bg-orange-500 text-white font-black rounded-full w-4 h-4 flex items-center justify-center text-[9px] animate-bounce border border-white shadow-[0_0_10px_rgba(255,165,0,0.8)]">
             !
           </div>
@@ -817,8 +711,8 @@ export default function TacticalData(
   const currentUserName = props.playerName || props.userName || "DU";
   const { t } = useTranslation();
 
-  // Ball im Intro erst einblenden, sobald der Aufschläger (hitterId) seine Startposition erreicht hat
   const [introBallReady, setIntroBallReady] = useState<boolean>(() => !props.isIntroLineup);
+  const ballSimTimeRef = useRef<number>(0);
 
   useEffect(() => {
     if (props.isIntroLineup) {
@@ -883,9 +777,7 @@ export default function TacticalData(
         key: prev.key + 1,
       }));
     } else if (!props.hasSubmitted) {
-      setShotTrigger((prev) =>
-        prev.action ? { ...prev, hitter: null, action: null } : prev
-      );
+      setShotTrigger((prev) => (prev.action ? { ...prev, hitter: null, action: null } : prev));
     }
   }, [props.hasSubmitted, props.hitterId, props.positions.ball.type, props.previewShot]);
 
@@ -898,7 +790,6 @@ export default function TacticalData(
 
   const getRealtimeRunFeedback = (runZone: string) => {
     const validFromProps = props.acceptableLaufZones || [];
-
     if (validFromProps.length > 0) {
       return validFromProps.includes(runZone);
     }
@@ -907,7 +798,6 @@ export default function TacticalData(
     if (!shot || !runZone) return null;
 
     const runRow = parseInt(runZone[1]);
-
     const o1Row = parseInt(props.positions.opp1[1]);
     const o2Row = parseInt(props.positions.opp2[1]);
     const oppsAtNet = o1Row >= 3 || o2Row >= 3;
@@ -915,19 +805,12 @@ export default function TacticalData(
     if (["LOB", "CHIQUITA", "AUFSCHLAG", "SMASH", "VOLLEY", "BANDEJA", "VIBORA", "BLOCK"].includes(shot)) {
       return runRow >= 3;
     }
-
     if (shot === "BAJADA") {
-      if (oppsAtNet) {
-        return runRow <= 2;
-      } else {
-        return runRow >= 3;
-      }
+      return oppsAtNet ? runRow <= 2 : runRow >= 3;
     }
-
     if (["DRIVE"].includes(shot)) {
       return runRow <= 2;
     }
-
     return false;
   };
 
@@ -946,7 +829,7 @@ export default function TacticalData(
     }
   };
 
-  // --- 0. INTRO-AUFSTELLUNG AUF B4 & D4 (Seiten-treu, damit sich beim Zurücklaufen niemand kreuzt) ---
+  // --- 0. INTRO-AUFSTELLUNG AUF B4 & D4 ---
   const introLineupZones = useMemo(() => {
     const youStartX = getZoneCenter3D("left", props.positions.you).x;
     const partnerStartX = getZoneCenter3D("left", props.positions.partner).x;
@@ -978,33 +861,38 @@ export default function TacticalData(
     ? props.selectedPartnerZone
     : props.positions.partner;
 
-  // --- 2. GEGNER: Laufen dem Ball entgegen, außer der Punkt ist direkt entschieden (Winner/Fehler) ---
+  // --- 2. GEGNER: Laufen dem Ball entgegen, außer der Punkt ist direkt entschieden ---
   const isPointDecided = Boolean(
-    props.turnResult === "perfect" ||
-    (props.turnResult && props.turnResult.startsWith("error"))
+    props.turnResult === "perfect" || (props.turnResult && props.turnResult.startsWith("error"))
   );
 
+  const matchOutcome: MatchOutcome =
+    props.turnResult === "perfect"
+      ? "winner"
+      : props.turnResult && props.turnResult.startsWith("error")
+      ? "error"
+      : "playable";
+
   const hasExactOpponents =
-    props.positions.opp1.startsWith("EXACT_") ||
-    props.positions.opp2.startsWith("EXACT_");
+    props.positions.opp1.startsWith("EXACT_") || props.positions.opp2.startsWith("EXACT_");
 
   const isPlayerShotInFlight = Boolean(
     !hasExactOpponents &&
-    !props.isAiActive &&
-    props.hasSubmitted &&
-    props.selectedZone &&
-    !props.selectedZone.startsWith("EXACT_") &&
-    !isPointDecided
+      !props.isAiActive &&
+      props.hasSubmitted &&
+      props.selectedZone &&
+      !props.selectedZone.startsWith("EXACT_") &&
+      !isPointDecided
   );
 
   const isAiPreparingReturn = Boolean(
     !hasExactOpponents &&
-    props.phase === "ai_prepare" &&
-    props.positions.ball.side === "right" &&
-    props.positions.ball.type !== "PREPARE_SERVE" &&
-    props.positions.ball.zone &&
-    !props.positions.ball.zone.startsWith("EXACT_") &&
-    !isPointDecided
+      props.phase === "ai_prepare" &&
+      props.positions.ball.side === "right" &&
+      props.positions.ball.type !== "PREPARE_SERVE" &&
+      props.positions.ball.zone &&
+      !props.positions.ball.zone.startsWith("EXACT_") &&
+      !isPointDecided
   );
 
   const oppChaseZone = isPlayerShotInFlight
@@ -1034,9 +922,11 @@ export default function TacticalData(
     ? oppChaseZone
     : props.positions.opp2;
 
-  const opp1MoveDelay = !props.isIntroActive && isPlayerShotInFlight && chasingOpp === "opp1" ? SHOT_IMPACT_DELAY_SEC : 0;
-  const opp2MoveDelay = !props.isIntroActive && isPlayerShotInFlight && chasingOpp === "opp2" ? SHOT_IMPACT_DELAY_SEC : 0;
-  const playerMoveSpeed = props.isIntroActive ? INTRO_WALK_SPEED_MPS : COURT_RUN_SPEED_MPS;
+  const opp1MoveDelay =
+    !props.isIntroActive && isPlayerShotInFlight && chasingOpp === "opp1" ? SHOT_IMPACT_DELAY_SEC : 0;
+  const opp2MoveDelay =
+    !props.isIntroActive && isPlayerShotInFlight && chasingOpp === "opp2" ? SHOT_IMPACT_DELAY_SEC : 0;
+  const basePlayerMoveSpeed = props.isIntroActive ? INTRO_WALK_SPEED_MPS : COURT_RUN_SPEED_MPS;
   const playerIdleAction: "idle" | "relaxed" = props.isIntroLineup ? "relaxed" : "idle";
   const showBall = props.hasSubmitted || (!props.isIntroLineup && introBallReady);
 
@@ -1045,12 +935,186 @@ export default function TacticalData(
   const opp1Pos = useMemo(() => getZoneCenter3D("right", activeOpp1Zone), [activeOpp1Zone]);
   const opp2Pos = useMemo(() => getZoneCenter3D("right", activeOpp2Zone), [activeOpp2Zone]);
 
+  // --- 3. ZENTRALE 3D-GLASS-PHYSIK FÜR DEN AKTIVEN BALL ---
+  const ballStartSide = props.positions.ball.side || "left";
+  const ballTargetSide = ballStartSide === "left" ? "right" : "left";
+  const ballStartPos = useMemo(
+    () => getFrontPos3D(ballStartSide, props.positions.ball.zone),
+    [ballStartSide, props.positions.ball.zone]
+  );
+  const ballTargetPos = useMemo(
+    () =>
+      props.hasSubmitted && props.selectedZone
+        ? getZoneCenter3D(ballTargetSide, props.selectedZone)
+        : null,
+    [props.hasSubmitted, props.selectedZone, ballTargetSide]
+  );
+
+  const activeMatchSim = useMemo(() => {
+    if (!ballTargetPos) return null;
+    return calculateMatchTrajectory({
+      startPos: { x: ballStartPos.x, z: ballStartPos.z },
+      bouncePos: { x: ballTargetPos.x, z: ballTargetPos.z },
+      shotType: props.positions.ball.type || "DRIVE",
+      outcome: matchOutcome,
+    });
+  }, [ballStartPos.x, ballStartPos.z, ballTargetPos?.x, ballTargetPos?.z, props.positions.ball.type, matchOutcome]);
+
+  // --- 4. LIVE-INTERCEPT & SYNCHRONISIERTE LAUFGESCHWINDIGKEIT WÄHREND TIMER_RUNNING ---
+  const interceptCalc = useMemo(() => {
+    if (!props.isTimerActive || !activeMatchSim) {
+      return {
+        info: null as MatchInterceptInfo | null,
+        catcher: null as "you" | "partner" | null,
+        syncSpeedMps: basePlayerMoveSpeed,
+      };
+    }
+
+    const validList = props.validInterceptZones || [];
+    const hasGameLogicFilter = validList.length > 0;
+
+    // Bestimme den Spieler, für den der Nutzer ein Laufziel gesetzt hat
+    let catcher: "you" | "partner" | null = null;
+    let chosenZone: string | null = null;
+
+    const youChosen = props.selectedLaufZone || null;
+    const partnerChosen = props.selectedPartnerZone || null;
+
+    if (youChosen && (!hasGameLogicFilter || validList.includes(youChosen))) {
+      catcher = "you";
+      chosenZone = youChosen;
+    } else if (partnerChosen && (!hasGameLogicFilter || validList.includes(partnerChosen))) {
+      catcher = "partner";
+      chosenZone = partnerChosen;
+    } else if (youChosen) {
+      catcher = "you";
+      chosenZone = youChosen;
+    } else if (partnerChosen) {
+      catcher = "partner";
+      chosenZone = partnerChosen;
+    }
+
+    if (!catcher || !chosenZone) {
+      return { info: null, catcher: null, syncSpeedMps: basePlayerMoveSpeed };
+    }
+
+    const startZone = catcher === "you" ? runOriginsRef.current.you : runOriginsRef.current.partner;
+    const startVec = getZoneCenter3D("left", startZone);
+    const targetVec = getZoneCenter3D("left", chosenZone);
+    const isValidByGameLogic = hasGameLogicFilter ? validList.includes(chosenZone) : undefined;
+    const preferAfterGlass = Boolean(
+      props.aiTrajectory?.isWallHit &&
+        props.aiTrajectory?.reboundZone &&
+        chosenZone === props.aiTrajectory.reboundZone &&
+        chosenZone !== props.aiTrajectory.impactZone
+    );
+
+    const info = resolveMatchIntercept({
+      sim: activeMatchSim,
+      playerStartPos: { x: startVec.x, z: startVec.z },
+      targetZonePos: { x: targetVec.x, z: targetVec.z },
+      currentBallTime: ballSimTimeRef.current,
+      isValidByGameLogic,
+      preferAfterGlass,
+    });
+
+    // Synchronisiere Laufgeschwindigkeit exakt mit der Restflugzeit bis zum Kontakt
+    let syncSpeedMps = basePlayerMoveSpeed;
+    if (info.canIntercept) {
+      const dist = Math.hypot(targetVec.x - startVec.x, targetVec.z - startVec.z);
+      const remainingSimSec = Math.max(0.28, info.interceptTime - ballSimTimeRef.current);
+      if (dist > 0.1) {
+        syncSpeedMps = Math.max(2.2, Math.min(5.2, dist / remainingSimSec));
+      }
+    }
+
+    return { info, catcher, syncSpeedMps };
+  }, [
+    props.isTimerActive,
+    activeMatchSim,
+    props.selectedLaufZone,
+    props.selectedPartnerZone,
+    props.validInterceptZones,
+    props.aiTrajectory?.isWallHit,
+    props.aiTrajectory?.impactZone,
+    props.aiTrajectory?.reboundZone,
+    basePlayerMoveSpeed,
+  ]);
+
+  const youMoveSpeed =
+    props.isTimerActive && interceptCalc.catcher === "you"
+      ? interceptCalc.syncSpeedMps
+      : basePlayerMoveSpeed;
+  const partnerMoveSpeed =
+    props.isTimerActive && interceptCalc.catcher === "partner"
+      ? interceptCalc.syncSpeedMps
+      : basePlayerMoveSpeed;
+
+  const handleBallIntercepted = useCallback(
+    (info: MatchInterceptInfo) => {
+      props.onBallIntercepted?.({
+        segmentKind: info.segmentKind,
+        hitHeight: info.interceptPos.y,
+        isBajadaWindow: info.isBajadaWindow,
+        isAfterGlass: info.isAfterGlass,
+        isVolley: info.isVolley,
+      });
+    },
+    [props.onBallIntercepted]
+  );
+
+  // --- 5. VORSCHAU-FLUGBAHN AUS DERSELBEN GLASS-PHYSIK ---
+  const previewTargetZoneId =
+    isLocked && props.bestZones && props.bestZones.length > 0
+      ? props.bestZones[0]
+      : props.selectedZone;
+
+  const previewSim = useMemo(() => {
+    if (!previewTargetZoneId) return null;
+    const pStart = getFrontPos3D(ballStartSide, props.positions.ball.zone);
+    const pTarget = getZoneCenter3D(ballTargetSide, previewTargetZoneId);
+    const sType = props.previewShot || props.positions.ball.type || "DRIVE";
+    return calculateMatchTrajectory({
+      startPos: { x: pStart.x, z: pStart.z },
+      bouncePos: { x: pTarget.x, z: pTarget.z },
+      shotType: sType,
+      outcome: props.isTimerActive ? "playable" : matchOutcome,
+    });
+  }, [
+    previewTargetZoneId,
+    ballStartSide,
+    ballTargetSide,
+    props.positions.ball.zone,
+    props.previewShot,
+    props.positions.ball.type,
+    props.isTimerActive,
+    matchOutcome,
+  ]);
+
   return (
     <group name="TacticalData">
-      <Text position={[0, 0.03, 11]} rotation={[-Math.PI / 2, 0, 0]} fontSize={0.8} color="rgba(255,255,255,0.2)" letterSpacing={0.2} anchorX="center" anchorY="middle" fontWeight="bold">
+      <Text
+        position={[0, 0.03, 11]}
+        rotation={[-Math.PI / 2, 0, 0]}
+        fontSize={0.8}
+        color="rgba(255,255,255,0.2)"
+        letterSpacing={0.2}
+        anchorX="center"
+        anchorY="middle"
+        fontWeight="bold"
+      >
         {t("court_your_side")}
       </Text>
-      <Text position={[0, 0.03, -11]} rotation={[-Math.PI / 2, 0, Math.PI]} fontSize={0.8} color="rgba(255,255,255,0.2)" letterSpacing={0.2} anchorX="center" anchorY="middle" fontWeight="bold">
+      <Text
+        position={[0, 0.03, -11]}
+        rotation={[-Math.PI / 2, 0, Math.PI]}
+        fontSize={0.8}
+        color="rgba(255,255,255,0.2)"
+        letterSpacing={0.2}
+        anchorX="center"
+        anchorY="middle"
+        fontWeight="bold"
+      >
         {t("court_opp_side")}
       </Text>
 
@@ -1060,34 +1124,76 @@ export default function TacticalData(
         const isSelectedYou = !isLocked && props.selectedLaufZone === zoneId;
         const isSelectedPartner = !isLocked && props.selectedPartnerZone === zoneId;
 
-        const isSelectedLeftAfterSubmit = isLocked && (props.selectedLaufZone === zoneId || props.selectedPartnerZone === zoneId);
+        const isSelectedLeftAfterSubmit =
+          isLocked && (props.selectedLaufZone === zoneId || props.selectedPartnerZone === zoneId);
         const isPerfectLeft = props.profiMode && isLocked && props.perfectLaufZone === zoneId;
-        const isAcceptableLeft = props.profiMode && isLocked && (props.acceptableLaufZones || []).includes(zoneId);
-        const isWrongLeft = props.profiMode && isLocked && isSelectedLeftAfterSubmit && !isPerfectLeft && !isAcceptableLeft;
+        const isAcceptableLeft =
+          props.profiMode && isLocked && (props.acceptableLaufZones || []).includes(zoneId);
+        const isWrongLeft =
+          props.profiMode && isLocked && isSelectedLeftAfterSubmit && !isPerfectLeft && !isAcceptableLeft;
 
-        let colorLeft = "transparent"; let emissiveLeft = 0; let opLeft = 0;
+        let colorLeft = "transparent";
+        let emissiveLeft = 0;
+        let opLeft = 0;
         if (!isLocked) {
-          if (isSelectedYou) { colorLeft = "#a855f7"; emissiveLeft = 2; opLeft = 0.25; }
-          if (isSelectedPartner) { colorLeft = "#06b6d4"; emissiveLeft = 2; opLeft = 0.25; }
-          if (isSelectedYou && isSelectedPartner) colorLeft = props.activeChar === "you" ? "#a855f7" : "#06b6d4";
+          if (isSelectedYou) {
+            colorLeft = "#a855f7";
+            emissiveLeft = 2;
+            opLeft = 0.25;
+          }
+          if (isSelectedPartner) {
+            colorLeft = "#06b6d4";
+            emissiveLeft = 2;
+            opLeft = 0.25;
+          }
+          if (isSelectedYou && isSelectedPartner) {
+            colorLeft = props.activeChar === "you" ? "#a855f7" : "#06b6d4";
+          }
         } else if (props.profiMode) {
-          if (isPerfectLeft) { colorLeft = "#34d399"; emissiveLeft = 3; opLeft = 0.3; }
-          else if (isAcceptableLeft) { colorLeft = "#f97316"; emissiveLeft = 2; opLeft = 0.3; }
-          else if (isWrongLeft) { colorLeft = "#ef4444"; emissiveLeft = 3; opLeft = 0.3; }
+          if (isPerfectLeft) {
+            colorLeft = "#34d399";
+            emissiveLeft = 3;
+            opLeft = 0.3;
+          } else if (isAcceptableLeft) {
+            colorLeft = "#f97316";
+            emissiveLeft = 2;
+            opLeft = 0.3;
+          } else if (isWrongLeft) {
+            colorLeft = "#ef4444";
+            emissiveLeft = 3;
+            opLeft = 0.3;
+          }
         }
 
         const posRight = getZoneCenter3D("right", zoneId);
         const isSelectedRight = !props.isAiActive && props.selectedZone === zoneId;
         const isBestRight = !props.isAiActive && isLocked && props.bestZones.includes(zoneId);
-        const isAcceptableRight = !props.isAiActive && isLocked && (props.acceptableZones || []).includes(zoneId);
-        const isWrongRight = !props.isAiActive && isLocked && isSelectedRight && !isBestRight && !isAcceptableRight;
+        const isAcceptableRight =
+          !props.isAiActive && isLocked && (props.acceptableZones || []).includes(zoneId);
+        const isWrongRight =
+          !props.isAiActive && isLocked && isSelectedRight && !isBestRight && !isAcceptableRight;
 
-        let colorRight = "transparent"; let emissiveRight = 0; let opRight = 0;
-        if (!isLocked && isSelectedRight) { colorRight = "#34d399"; emissiveRight = 2; opRight = 0.2; }
-        else if (isLocked) {
-          if (isBestRight) { colorRight = "#34d399"; emissiveRight = 3; opRight = 0.3; }
-          else if (isAcceptableRight) { colorRight = "#f97316"; emissiveRight = 2; opRight = 0.3; }
-          else if (isWrongRight) { colorRight = "#ef4444"; emissiveRight = 3; opRight = 0.3; }
+        let colorRight = "transparent";
+        let emissiveRight = 0;
+        let opRight = 0;
+        if (!isLocked && isSelectedRight) {
+          colorRight = "#34d399";
+          emissiveRight = 2;
+          opRight = 0.2;
+        } else if (isLocked) {
+          if (isBestRight) {
+            colorRight = "#34d399";
+            emissiveRight = 3;
+            opRight = 0.3;
+          } else if (isAcceptableRight) {
+            colorRight = "#f97316";
+            emissiveRight = 2;
+            opRight = 0.3;
+          } else if (isWrongRight) {
+            colorRight = "#ef4444";
+            emissiveRight = 3;
+            opRight = 0.3;
+          }
         }
 
         const defaultEdgeColor = "#6dcefc";
@@ -1095,8 +1201,13 @@ export default function TacticalData(
         return (
           <React.Fragment key={`zones-${zoneId}`}>
             <group position={[posLeft.x, posLeft.y, posLeft.z]}>
-              <Plane args={[1.95, 1.95]} rotation={[-Math.PI / 2, 0, 0]}
-                onClick={(e) => { e.stopPropagation(); if (!isLocked && props.onLaufZoneClick) props.onLaufZoneClick(zoneId); }}
+              <Plane
+                args={[1.95, 1.95]}
+                rotation={[-Math.PI / 2, 0, 0]}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (!isLocked && props.onLaufZoneClick) props.onLaufZoneClick(zoneId);
+                }}
               >
                 <meshStandardMaterial
                   color={colorLeft}
@@ -1117,8 +1228,15 @@ export default function TacticalData(
             </group>
 
             <group position={[posRight.x, posRight.y, posRight.z]}>
-              <Plane args={[1.95, 1.95]} rotation={[-Math.PI / 2, 0, 0]}
-                onClick={(e) => { e.stopPropagation(); if (props.level !== "Schlag" && !props.hasSubmitted && props.activeChar === props.hitterId) props.onZoneClick(zoneId); }}
+              <Plane
+                args={[1.95, 1.95]}
+                rotation={[-Math.PI / 2, 0, 0]}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (props.level !== "Schlag" && !props.hasSubmitted && props.activeChar === props.hitterId) {
+                    props.onZoneClick(zoneId);
+                  }
+                }}
               >
                 <meshStandardMaterial
                   color={colorRight}
@@ -1141,7 +1259,7 @@ export default function TacticalData(
         );
       })}
 
-      {/* Eigener Spieler ("Ich"): gewählter Kleiderschrank-Skin + ausgerüsteter Shop-Schläger */}
+      {/* Eigener Spieler ("Ich") */}
       <Real3DPlayer
         modelUrl={equippedSkinAsset.url}
         racketId={equippedRacketId}
@@ -1154,7 +1272,7 @@ export default function TacticalData(
         idleAction={playerIdleAction}
         shotAction={shotTrigger.hitter === "you" ? shotTrigger.action : null}
         shotTriggerKey={shotTrigger.hitter === "you" ? shotTrigger.key : 0}
-        moveSpeedMps={playerMoveSpeed}
+        moveSpeedMps={youMoveSpeed}
         snapImmediate={Boolean(props.isIntroLineup)}
         onArrivedAtTarget={props.hitterId === "you" ? handleHitterArrived : undefined}
         onClick={() => props.onPlayerClick && props.onPlayerClick("you")}
@@ -1162,7 +1280,7 @@ export default function TacticalData(
         hidePlayerLabels={props.hidePlayerLabels}
       />
 
-      {/* KI-Partner: dynamisch aus loadout.ts (Leo / Diego / Sergio / Mateo / Lucas) */}
+      {/* KI-Partner */}
       <Real3DPlayer
         partnerId={equippedPartnerId}
         racketId="racket_starter"
@@ -1175,7 +1293,7 @@ export default function TacticalData(
         idleAction={playerIdleAction}
         shotAction={shotTrigger.hitter === "partner" ? shotTrigger.action : null}
         shotTriggerKey={shotTrigger.hitter === "partner" ? shotTrigger.key : 0}
-        moveSpeedMps={playerMoveSpeed}
+        moveSpeedMps={partnerMoveSpeed}
         snapImmediate={Boolean(props.isIntroLineup)}
         onArrivedAtTarget={props.hitterId === "partner" ? handleHitterArrived : undefined}
         onClick={() => props.onPlayerClick && props.onPlayerClick("partner")}
@@ -1183,7 +1301,7 @@ export default function TacticalData(
         hidePlayerLabels={props.hidePlayerLabels}
       />
 
-      {/* Gegner 1: meshy_opp1.glb */}
+      {/* Gegner 1 */}
       <Real3DPlayer
         modelUrl={OPP1_MODEL_URL}
         racketId="racket_starter"
@@ -1197,13 +1315,13 @@ export default function TacticalData(
         shotAction={shotTrigger.hitter === "opp1" ? shotTrigger.action : null}
         shotTriggerKey={shotTrigger.hitter === "opp1" ? shotTrigger.key : 0}
         moveDelaySec={opp1MoveDelay}
-        moveSpeedMps={playerMoveSpeed}
+        moveSpeedMps={basePlayerMoveSpeed}
         snapImmediate={Boolean(props.isIntroLineup)}
         onArrivedAtTarget={props.hitterId === "opp1" ? handleHitterArrived : undefined}
         hidePlayerLabels={props.hidePlayerLabels}
       />
 
-      {/* Gegner 2: meshy_opp2.glb */}
+      {/* Gegner 2 */}
       <Real3DPlayer
         modelUrl={OPP2_MODEL_URL}
         racketId="racket_starter"
@@ -1217,40 +1335,30 @@ export default function TacticalData(
         shotAction={shotTrigger.hitter === "opp2" ? shotTrigger.action : null}
         shotTriggerKey={shotTrigger.hitter === "opp2" ? shotTrigger.key : 0}
         moveDelaySec={opp2MoveDelay}
-        moveSpeedMps={playerMoveSpeed}
+        moveSpeedMps={basePlayerMoveSpeed}
         snapImmediate={Boolean(props.isIntroLineup)}
         onArrivedAtTarget={props.hitterId === "opp2" ? handleHitterArrived : undefined}
         hidePlayerLabels={props.hidePlayerLabels}
       />
 
-      {showBall && (() => {
-        const startSide = props.positions.ball.side || "left";
-        const targetSide = startSide === "left" ? "right" : "left";
-
-        const ballPos = getFrontPos3D(startSide, props.positions.ball.zone);
-        let ballTargetPos = null;
-        let isAnimating = false;
-
-        if (props.hasSubmitted && props.selectedZone) {
-          ballTargetPos = getZoneCenter3D(targetSide, props.selectedZone);
-          isAnimating = true;
-        }
-
-        return (
-          <AnimatedBall
-            startPos={ballPos}
-            targetPos={ballTargetPos}
-            schlagTyp={props.positions.ball.type || "Schlag"}
-            isAnimating={isAnimating}
-            isNetCrash={props.turnResult === "error_net"}
-            isWallDirectCrash={props.turnResult === "error_wall_direct"}
-            flightTimeMs={props.timerDuration}
-            isCaughtInAir={false}
-            isCinematicMode={props.isCinematicMode}
-            launchDelaySec={SHOT_IMPACT_DELAY_SEC}
-          />
-        );
-      })()}
+      {showBall && (
+        <AnimatedBall
+          startPos={ballStartPos}
+          targetPos={ballTargetPos}
+          schlagTyp={props.positions.ball.type || "DRIVE"}
+          isAnimating={Boolean(props.hasSubmitted && ballTargetPos)}
+          isNetCrash={props.turnResult === "error_net"}
+          isWallDirectCrash={props.turnResult === "error_wall_direct"}
+          flightTimeMs={props.timerDuration}
+          isCinematicMode={props.isCinematicMode}
+          launchDelaySec={SHOT_IMPACT_DELAY_SEC}
+          matchSim={activeMatchSim}
+          interceptInfo={interceptCalc.info}
+          isTimerPhase={props.isTimerActive}
+          ballSimTimeRef={ballSimTimeRef}
+          onIntercepted={handleBallIntercepted}
+        />
+      )}
 
       {props.selectedLaufZone && (() => {
         const origin = isLocked ? runOriginsRef.current.you : props.positions.you;
@@ -1268,7 +1376,17 @@ export default function TacticalData(
           }
         }
 
-        return <QuadraticBezierLine start={[fromPos.x, 0.2, fromPos.z]} end={[targetPos.x, 0.2, targetPos.z]} mid={[midPoint.x, 0.1, midPoint.z]} color={lineColor} lineWidth={4} dashed dashScale={5} />;
+        return (
+          <QuadraticBezierLine
+            start={[fromPos.x, 0.2, fromPos.z]}
+            end={[targetPos.x, 0.2, targetPos.z]}
+            mid={[midPoint.x, 0.1, midPoint.z]}
+            color={lineColor}
+            lineWidth={4}
+            dashed
+            dashScale={5}
+          />
+        );
       })()}
 
       {props.selectedPartnerZone && (() => {
@@ -1287,38 +1405,33 @@ export default function TacticalData(
           }
         }
 
-        return <QuadraticBezierLine start={[fromPos.x, 0.2, fromPos.z]} end={[targetPos.x, 0.2, targetPos.z]} mid={[midPoint.x, 0.1, midPoint.z]} color={lineColor} lineWidth={4} dashed dashScale={5} />;
+        return (
+          <QuadraticBezierLine
+            start={[fromPos.x, 0.2, fromPos.z]}
+            end={[targetPos.x, 0.2, targetPos.z]}
+            mid={[midPoint.x, 0.1, midPoint.z]}
+            color={lineColor}
+            lineWidth={4}
+            dashed
+            dashScale={5}
+          />
+        );
       })()}
 
-      {(() => {
-        const targetZoneId = (isLocked && props.bestZones && props.bestZones.length > 0)
-          ? props.bestZones[0]
-          : props.selectedZone;
-
-        if (!targetZoneId) return null;
-
-        const startSide = props.positions.ball.side || "left";
-        const targetSide = startSide === "left" ? "right" : "left";
-
-        const startZoneId = props.positions.ball.zone;
-        const startPos = getFrontPos3D(startSide, startZoneId);
-        const targetPos = getZoneCenter3D(targetSide, targetZoneId);
-
-        const sType = props.previewShot || props.positions.ball.type || "Drive";
-        const { defaultColor } = getShotParameters(sType);
-
-        let lineColor = defaultColor;
+      {previewTargetZoneId && previewSim && (() => {
+        const sType = props.previewShot || props.positions.ball.type || "DRIVE";
+        let lineColor = getShotColor(sType);
 
         if (props.profiMode) {
-          lineColor = "rgba(255, 255, 255, 0.6)";
+          lineColor = "#cbd5e1";
         } else {
           const hitFromZoneId = isLocked
-            ? (props.positions.ball.zone || props.positions[props.hitterId] || props.positions.you)
-            : (props.positions[props.hitterId] || props.positions.you);
+            ? props.positions.ball.zone || props.positions[props.hitterId] || props.positions.you
+            : props.positions[props.hitterId] || props.positions.you;
 
           const hRow = parseInt(hitFromZoneId[1]);
-          const tCol = targetZoneId[0];
-          const tRow = parseInt(targetZoneId[1]);
+          const tCol = previewTargetZoneId[0];
+          const tRow = parseInt(previewTargetZoneId[1]);
           const upperSType = sType.toUpperCase();
 
           const o1Row = parseInt(props.positions.opp1[1]);
@@ -1327,137 +1440,76 @@ export default function TacticalData(
 
           if (["VOLLEY", "BLOCK", "SMASH"].includes(upperSType) && hRow <= 2) {
             lineColor = "#ef4444";
-          }
-          else if (["BANDEJA", "VIBORA"].includes(upperSType) && hRow <= 1) {
+          } else if (["BANDEJA", "VIBORA"].includes(upperSType) && (hRow <= 1 || hRow >= 4)) {
             lineColor = "#ef4444";
-          }
-          else if (["BANDEJA", "VIBORA"].includes(upperSType) && hRow >= 4) {
+          } else if (upperSType === "BAJADA" && hRow >= 3) {
             lineColor = "#ef4444";
-          }
-          else if (upperSType === "BAJADA" && hRow >= 3) {
+          } else if (upperSType === "DRIVE" && hRow >= 4) {
             lineColor = "#ef4444";
-          }
-          else if (upperSType === "DRIVE" && hRow >= 4) {
-            lineColor = "#ef4444";
-          }
-          else {
+          } else {
             switch (upperSType) {
               case "AUFSCHLAG": {
-                const isCross = (["A", "B"].includes(hitFromZoneId[0]) && ["C", "D", "E"].includes(tCol)) ||
+                const isCross =
+                  (["A", "B"].includes(hitFromZoneId[0]) && ["C", "D", "E"].includes(tCol)) ||
                   (["D", "E"].includes(hitFromZoneId[0]) && ["A", "B", "C"].includes(tCol));
-                if (!isCross || (tRow !== 2 && tRow !== 3)) {
-                  lineColor = "#ef4444";
-                } else if (tRow === 2 || ["A", "C", "E"].includes(tCol)) {
-                  lineColor = "#f97316";
-                } else {
-                  lineColor = "#34d399";
-                }
+                if (!isCross || (tRow !== 2 && tRow !== 3)) lineColor = "#ef4444";
+                else if (tRow === 2 || ["A", "C", "E"].includes(tCol)) lineColor = "#f97316";
+                else lineColor = "#34d399";
                 break;
               }
-
               case "DRIVE":
-                if (tRow >= 4 && oppsAtNet) {
-                  lineColor = "#ef4444";
-                } else {
-                  lineColor = "#34d399";
-                }
-                break;
-
               case "VOLLEY":
-                if (tRow >= 4) {
-                  lineColor = oppsAtNet ? "#ef4444" : "#34d399";
-                } else {
-                  lineColor = "#34d399";
-                }
+                lineColor = tRow >= 4 && oppsAtNet ? "#ef4444" : "#34d399";
                 break;
-
               case "BLOCK":
-                if (tRow <= 1) {
-                  lineColor = "#ef4444";
-                } else {
-                  lineColor = "#34d399";
-                }
+                lineColor = tRow <= 1 ? "#ef4444" : "#34d399";
                 break;
-
               case "LOB":
-                if (tRow >= 3) {
-                  lineColor = "#ef4444";
-                } else if (oppsAtNet) {
-                  lineColor = "#34d399";
-                } else {
-                  lineColor = "#f97316";
-                }
+                lineColor = tRow >= 3 ? "#ef4444" : oppsAtNet ? "#34d399" : "#f97316";
                 break;
-
               case "CHIQUITA":
-                if (tRow <= 3) {
-                  lineColor = "#ef4444";
-                } else if (hRow >= 4) {
-                  lineColor = oppsAtNet ? "#ef4444" : "#34d399";
-                } else if (oppsAtNet) {
-                  lineColor = "#34d399";
-                } else {
-                  lineColor = "#f97316";
-                }
+                if (tRow <= 3) lineColor = "#ef4444";
+                else if (hRow >= 4) lineColor = oppsAtNet ? "#ef4444" : "#34d399";
+                else lineColor = oppsAtNet ? "#34d399" : "#f97316";
                 break;
-
               case "BAJADA":
-                if (tRow >= 3) {
-                  lineColor = "#ef4444";
-                } else if (oppsAtNet) {
-                  lineColor = "#f97316";
-                } else {
-                  lineColor = "#34d399";
-                }
+                lineColor = tRow >= 3 ? "#ef4444" : oppsAtNet ? "#f97316" : "#34d399";
                 break;
-
               case "BANDEJA":
-                if (tRow >= 4) {
-                  lineColor = "#ef4444";
-                } else {
-                  lineColor = "#34d399";
-                }
-                break;
-
-              case "VIBORA":
-                if (tRow >= 3) {
-                  lineColor = "#ef4444";
-                } else if (tCol === "C") {
-                  lineColor = "#f97316";
-                } else {
-                  lineColor = "#34d399";
-                }
-                break;
-
               case "SMASH":
-                if (tRow >= 4) {
-                  lineColor = "#ef4444";
-                } else {
-                  lineColor = "#34d399";
-                }
+                lineColor = tRow >= 4 ? "#ef4444" : "#34d399";
+                break;
+              case "VIBORA":
+                lineColor = tRow >= 3 ? "#ef4444" : tCol === "C" ? "#f97316" : "#34d399";
                 break;
             }
           }
         }
 
-        const segments = calculatePreviewTrajectory(startPos, targetPos, sType);
-
         return (
-          <group key={`preview-${startPos.x}-${targetPos.x}-${sType}-${lineColor}`}>
-            {segments.map((seg, idx) => (
-              <QuadraticBezierLine
-                key={`seg-${idx}`}
-                start={[seg.start.x, seg.start.y, seg.start.z]}
-                end={[seg.end.x, seg.end.y, seg.end.z]}
-                mid={[seg.mid.x, seg.mid.y, seg.mid.z]}
-                color={lineColor}
-                lineWidth={props.previewShot ? (idx === 0 ? 4 : 2) : 2}
-                dashed
-                dashScale={props.previewShot ? 15 : 5}
-                transparent={true}
-                opacity={idx === 0 ? 1 : 0.4}
-              />
-            ))}
+          <group key={`preview-${previewTargetZoneId}-${sType}-${lineColor}`}>
+            {previewSim.segments.map((seg, idx) => {
+              if (seg.points.length < 2) return null;
+              const pts = seg.points.map((p) => [p.x, p.y, p.z] as [number, number, number]);
+              const isPrimary = seg.kind === "approach";
+              const segColor =
+                seg.kind === "after_glass" && previewSim.isBajadaWindow && props.isTimerActive
+                  ? "#fb923c"
+                  : lineColor;
+              return (
+                <Line
+                  key={`seg-${seg.kind}-${idx}`}
+                  points={pts}
+                  color={segColor}
+                  lineWidth={props.previewShot ? (isPrimary ? 3.5 : 2) : isPrimary ? 2.5 : 1.75}
+                  dashed
+                  dashSize={0.32}
+                  gapSize={0.2}
+                  transparent
+                  opacity={props.profiMode ? (isPrimary ? 0.55 : 0.25) : isPrimary ? 0.92 : 0.48}
+                />
+              );
+            })}
           </group>
         );
       })()}
