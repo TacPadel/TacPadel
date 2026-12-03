@@ -258,7 +258,7 @@ const SHOT_PROFILES: Record<LabShotType, ShotPhysicsProfile> = {
     glassHorizRest: 0.46,
     glassTangentialKeep: 0.82,
     glassVyFactor: 0.22,
-    glassVySpinKick: -1.55,
+    glassVySpinKick: -1.55, // Zwingt den Ball am Glas steil nach unten
   },
   BAJADA: {
     startY: 1.95,
@@ -279,7 +279,7 @@ const SHOT_PROFILES: Record<LabShotType, ShotPhysicsProfile> = {
     glassTangentialKeep: 0.92,
     glassVyFactor: 0.68,
     glassVySpinKick: 2.65,
-    backGlassSideKick: 1.65,
+    backGlassSideKick: 1.65, // Seitlicher Kick nach Rückscheibe Richtung 3m-Seitenwand
   },
   VOLLEY: {
     startY: 1.35,
@@ -1540,6 +1540,7 @@ export function calculateMatchTrajectory(params: {
           time: totalTime,
         });
 
+        // Seitenglas etwas kompakter dämpfen, damit der Ball sauber zur Mitte öffnet
         const sideRest = isMesh ? 0.42 : profile.glassHorizRest * 0.90;
         vx = -Math.sign(curPos.x) * Math.abs(vx) * sideRest;
         vz = vz * (isMesh ? 0.70 : profile.glassTangentialKeep);
@@ -1728,7 +1729,6 @@ export function resolveMatchIntercept(params: {
   sim: MatchTrajectoryResult;
   playerStartPos: { x: number; z: number };
   targetZonePos: { x: number; z: number };
-  side?: "left" | "right";
   currentBallTime?: number;
   isValidByGameLogic?: boolean;
   preferAfterGlass?: boolean;
@@ -1737,22 +1737,15 @@ export function resolveMatchIntercept(params: {
     sim,
     playerStartPos,
     targetZonePos,
-    side = "left",
     currentBallTime = 0,
     isValidByGameLogic,
     preferAfterGlass = false,
   } = params;
 
-  const isRightSide = side === "right";
   const fallbackPos = sim.sweetspot.clone();
 
-  // Balance-Schutz: Wenn GameLogic die Zone als falsch einstuft oder ein Winner den Court verlässt, läuft der Ball durch
-  if (
-    isValidByGameLogic === false ||
-    sim.exitedCourt === "por_3" ||
-    sim.exitedCourt === "por_4" ||
-    sim.exitedCourt === "return_over_net"
-  ) {
+  // Balance-Schutz: Wenn GameLogic die Zone bereits als falsch einstuft, fliegt der Ball sichtbar vorbei
+  if (isValidByGameLogic === false || sim.exitedCourt === "por_3" || sim.exitedCourt === "por_4") {
     return {
       canIntercept: false,
       interceptTime: sim.totalDuration,
@@ -1772,7 +1765,7 @@ export function resolveMatchIntercept(params: {
   const minSprintTime = runDist > 2.2 ? (runDist - 1.6) / 5.2 + 0.12 : 0;
 
   const playableSamples = sim.samples.filter((s) => {
-    if (isRightSide ? s.pos.z >= -0.35 : s.pos.z <= 0.35) return false;
+    if (s.pos.z <= 0.35) return false;
     if (s.segmentKind === "approach") {
       return s.pos.y >= 0.85 && s.pos.y <= 2.15 && s.time >= minSprintTime;
     }
