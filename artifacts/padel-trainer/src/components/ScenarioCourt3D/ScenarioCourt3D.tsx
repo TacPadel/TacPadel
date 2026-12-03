@@ -311,6 +311,7 @@ function DynamicActionCamera({
     let speed = 2.5;
 
     if (isFinisher) {
+      // Bleibt sauber über der Rückwand (z=10) und hält Spieler + Court über dem Overlay
       targetPos.current.set(0, 9.5, 17.5);
       targetLook.current.set(0, -0.5, -3.5);
       speed = 1.6;
@@ -324,6 +325,7 @@ function DynamicActionCamera({
       targetLook.current.copy(DEFAULT_LOOK_AT);
     }
     else if (isPerfect || isError) {
+      // Leicht angehoben, damit kein Gitter-Anschnitt entsteht
       targetPos.current.set(0, 11.0, 20.5);
       targetLook.current.set(0, -0.5, -3.0);
     }
@@ -436,7 +438,6 @@ export interface Props {
     isAfterGlass: boolean;
     isVolley: boolean;
   }) => void;
-  onOpponentIntercepted?: () => void;
 }
 
 export default function ScenarioCourt3D(props: Props) {
@@ -559,6 +560,7 @@ export default function ScenarioCourt3D(props: Props) {
         >
           <color attach="background" args={['#010205']} />
 
+          {/* Original-Beleuchtung & Environment bleiben dauerhaft aktiv für den echten Tron-Look */}
           <ambientLight intensity={0.1} color="#080d1e" />
           <directionalLight position={[0, 20, -10]} intensity={1.2} color="#ffffff" castShadow={false} />
           <Environment preset="city" environmentIntensity={0.5} />
@@ -614,6 +616,7 @@ export default function ScenarioCourt3D(props: Props) {
               <OutroCamera onCrash={() => setBlackout(true)} />
             )}
 
+            {/* Bloom & Vignette bleiben aktiv */}
             <Effects />
 
             <CourtFloor
