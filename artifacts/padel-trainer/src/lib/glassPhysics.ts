@@ -1304,16 +1304,17 @@ const MATCH_SHOT_PROFILES: Record<string, ShotPhysicsProfile> = {
   },
   // Winner-Smash (Por 3 über Seitenwand oder Rückprall übers Netz)
   SMASH_WINNER: {
-    startY: 2.68,
-    baseSpeed: 27.5,
-    floorHorizKeep: 0.46,
-    floorBounceVy: 8.40,
-    glassHorizRest: 0.66,
-    glassTangentialKeep: 0.92,
-    glassVyFactor: 0.68,
-    glassVySpinKick: 2.55,
-    backGlassSideKick: 1.75,
-  },
+  startY: 2.68,
+  baseSpeed: 27.5,
+  floorHorizKeep: 0.46,
+  floorBounceVy: 8.85,
+  glassHorizRest: 0.66,
+  glassTangentialKeep: 0.92,
+  glassVyFactor: 0.68,
+  glassVySpinKick: 2.75,
+  backGlassSideKick: 1.75,
+},
+
 };
 
 function resolveMatchProfile(
@@ -1495,7 +1496,7 @@ export function calculateMatchTrajectory(params: {
         const sideKick = profile.backGlassSideKick || 0;
         const kickDir = Math.abs(vx) > 0.35 ? Math.sign(vx) : curPos.x >= 0 ? 1 : -1;
         vx = vx * profile.glassTangentialKeep + kickDir * sideKick;
-        vy = Math.max(-2.6, Math.min(6.8, vy * profile.glassVyFactor + profile.glassVySpinKick));
+        vy = Math.max(-2.6, Math.min(7.2 vy * profile.glassVyFactor + profile.glassVySpinKick));
 
         samples.push({ time: totalTime, pos: hitPos, segmentKind: "after_glass" });
         sampleAccum = 0;
