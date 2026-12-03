@@ -141,6 +141,7 @@ const AnimatedBall = memo(function AnimatedBall({
   launchDelaySec = 0,
   matchSim,
   interceptInfo,
+  isInterceptActive,
   isTimerPhase,
   ballSimTimeRef,
   onIntercepted,
@@ -156,6 +157,7 @@ const AnimatedBall = memo(function AnimatedBall({
   launchDelaySec?: number;
   matchSim: MatchTrajectoryResult | null;
   interceptInfo: MatchInterceptInfo | null;
+  isInterceptActive?: boolean;
   isTimerPhase?: boolean;
   ballSimTimeRef: React.MutableRefObject<number>;
   onIntercepted?: (info: MatchInterceptInfo) => void;
@@ -289,12 +291,15 @@ const AnimatedBall = memo(function AnimatedBall({
     } else if (isTimerPhase && activeIntercept?.canIntercept) {
       // Nach gültigem Klick mindestens in Echtzeit (1.0x) bis zum Schläger durchziehen
       timeScale = Math.max(1.0, exactFitScale);
+    } else if (!isTimerPhase && isInterceptActive && activeIntercept?.canIntercept) {
+      // Spielbarer eigener Schlag: realistisch flüssiges Tempo bis zum Gegner-Schläger
+      timeScale = Math.max(0.88, exactFitScale);
     }
 
     const nextSimTime = ballSimTimeRef.current + safeDelta * timeScale;
 
-    // Dynamischer Stopp exakt am gewählten Treffpunkt (Volley / Vor Scheibe / Nach Scheibe / Bajada)
-    if (isTimerPhase && activeIntercept?.canIntercept && nextSimTime >= activeIntercept.interceptTime) {
+    // Dynamischer Stopp exakt am Treffpunkt (Spieler-Intercept ODER Gegner-Intercept)
+    if (isInterceptActive && activeIntercept?.canIntercept && nextSimTime >= activeIntercept.interceptTime) {
       ballSimTimeRef.current = activeIntercept.interceptTime;
       ballRef.current.position.copy(activeIntercept.interceptPos);
 
@@ -922,11 +927,6 @@ export default function TacticalData(
   const playerIdleAction: "idle" | "relaxed" = props.isIntroLineup ? "relaxed" : "idle";
   const showBall = props.hasSubmitted || (!props.isIntroLineup && introBallReady);
 
-  const youPos = useMemo(() => getZoneCenter3D("left", activeYouZone), [activeYouZone]);
-  const partnerPos = useMemo(() => getZoneCenter3D("left", activePartnerZone), [activePartnerZone]);
-  const opp1Pos = useMemo(() => getZoneCenter3D("right", activeOpp1Zone), [activeOpp1Zone]);
-  const opp2Pos = useMemo(() => getZoneCenter3D("right", activeOpp2Zone), [activeOpp2Zone]);
-
   // --- 3. ZENTRALE 3D-GLASS-PHYSIK FÜR DEN AKTIVEN BALL ---
   const ballStartSide = props.positions.ball.side || "left";
   const ballTargetSide = ballStartSide === "left" ? "right" : "left";
@@ -952,7 +952,7 @@ export default function TacticalData(
     });
   }, [ballStartPos.x, ballStartPos.z, ballTargetPos?.x, ballTargetPos?.z, props.positions.ball.type, matchOutcome]);
 
-  // --- 4. LIVE-INTERCEPT & SYNCHRONISIERTE LAUFGESCHWINDIGKEIT WÄHREND TIMER_RUNNING ---
+  // --- 4a. LIVE-INTERCEPT FÜR EIGENES TEAM (WÄHREND TIMER_RUNNING) ---
   const interceptCalc = useMemo(() => {
     if (!props.isTimerActive || !activeMatchSim) {
       return {
@@ -1004,12 +1004,12 @@ export default function TacticalData(
       sim: activeMatchSim,
       playerStartPos: { x: startVec.x, z: startVec.z },
       targetZonePos: { x: targetVec.x, z: targetVec.z },
+      side: "left",
       currentBallTime: ballSimTimeRef.current,
       isValidByGameLogic,
       preferAfterGlass,
     });
 
-    // Synchronisiere Laufgeschwindigkeit exakt mit der realen Restflugzeit bis zum Kontakt
     let syncSpeedMps = basePlayerMoveSpeed;
     if (info.canIntercept) {
       const dist = Math.hypot(targetVec.x - startVec.x, targetVec.z - startVec.z);
@@ -1038,6 +1038,81 @@ export default function TacticalData(
     basePlayerMoveSpeed,
   ]);
 
+  // --- 4b. GEGNER-INTERCEPT BEI SPIELBAREM EIGENEM SCHLAG (KEIN VORBEIFLIEGEN MEHR) ---
+  const oppInterceptCalc = useMemo(() => {
+    if (!isPlayerShotInFlight || props.isCinematicMode || !activeMatchSim || !chasingOpp || !oppChaseZone) {
+      return {
+        info: null as MatchInterceptInfo | null,
+        standPos: null as THREE.Vector3 | null,
+        syncSpeedMps: basePlayerMoveSpeed,
+      };
+    }
+
+    const oppStartZone = chasingOpp === "opp1" ? props.positions.opp1 : props.positions.opp2;
+    const oppStartVec = getZoneCenter3D("right", oppStartZone);
+    const oppTargetVec = getZoneCenter3D("right", oppChaseZone);
+
+    // Bei tiefen Scheibenbällen lässt der Gegner den Ball realistisch einmal vom Glas abprallen
+    const preferAfterGlass =
+      activeMatchSim.glassHits.length > 0 && Math.abs(activeMatchSim.firstBounce.z) >= 6.4;
+
+    const info = resolveMatchIntercept({
+      sim: activeMatchSim,
+      playerStartPos: { x: oppStartVec.x, z: oppStartVec.z },
+      targetZonePos: { x: oppTargetVec.x, z: oppTargetVec.z },
+      side: "right",
+      currentBallTime: 0,
+      isValidByGameLogic: true,
+      preferAfterGlass,
+    });
+
+    if (!info.canIntercept) {
+      return { info: null, standPos: null, syncSpeedMps: basePlayerMoveSpeed };
+    }
+
+    // Gegner steht leicht hinter dem Treffpunkt (Richtung -Z), sodass der Ball exakt vor seinem Schläger stoppt
+    const standPos = new THREE.Vector3(
+      Math.max(-4.4, Math.min(4.4, info.interceptPos.x)),
+      0.02,
+      Math.max(-9.2, Math.min(-0.85, info.interceptPos.z - 0.35))
+    );
+
+    const dist = Math.hypot(standPos.x - oppStartVec.x, standPos.z - oppStartVec.z);
+    const availableSec = Math.max(0.8, (props.timerDuration || 3000) / 1000 - SHOT_IMPACT_DELAY_SEC);
+    const ballScale = Math.max(0.88, activeMatchSim.totalDuration / availableSec);
+    const travelSec = Math.max(0.3, info.interceptTime / ballScale);
+    const syncSpeedMps =
+      dist > 0.1 ? Math.max(2.4, Math.min(5.6, dist / travelSec)) : basePlayerMoveSpeed;
+
+    return { info, standPos, syncSpeedMps };
+  }, [
+    isPlayerShotInFlight,
+    props.isCinematicMode,
+    activeMatchSim,
+    chasingOpp,
+    oppChaseZone,
+    props.positions.opp1,
+    props.positions.opp2,
+    props.timerDuration,
+    basePlayerMoveSpeed,
+  ]);
+
+  const youPos = useMemo(() => getZoneCenter3D("left", activeYouZone), [activeYouZone]);
+  const partnerPos = useMemo(() => getZoneCenter3D("left", activePartnerZone), [activePartnerZone]);
+  const opp1Pos = useMemo(() => {
+    if (!props.isIntroLineup && chasingOpp === "opp1" && oppInterceptCalc.standPos) {
+      return oppInterceptCalc.standPos;
+    }
+    return getZoneCenter3D("right", activeOpp1Zone);
+  }, [props.isIntroLineup, chasingOpp, oppInterceptCalc.standPos, activeOpp1Zone]);
+
+  const opp2Pos = useMemo(() => {
+    if (!props.isIntroLineup && chasingOpp === "opp2" && oppInterceptCalc.standPos) {
+      return oppInterceptCalc.standPos;
+    }
+    return getZoneCenter3D("right", activeOpp2Zone);
+  }, [props.isIntroLineup, chasingOpp, oppInterceptCalc.standPos, activeOpp2Zone]);
+
   const youMoveSpeed =
     props.isTimerActive && interceptCalc.catcher === "you"
       ? interceptCalc.syncSpeedMps
@@ -1046,25 +1121,47 @@ export default function TacticalData(
     props.isTimerActive && interceptCalc.catcher === "partner"
       ? interceptCalc.syncSpeedMps
       : basePlayerMoveSpeed;
+  const opp1MoveSpeed =
+    isPlayerShotInFlight && chasingOpp === "opp1" && oppInterceptCalc.info
+      ? oppInterceptCalc.syncSpeedMps
+      : basePlayerMoveSpeed;
+  const opp2MoveSpeed =
+    isPlayerShotInFlight && chasingOpp === "opp2" && oppInterceptCalc.info
+      ? oppInterceptCalc.syncSpeedMps
+      : basePlayerMoveSpeed;
 
-  const handleBallIntercepted = useCallback(
+  const activeInterceptInfo = props.isTimerActive ? interceptCalc.info : oppInterceptCalc.info;
+  const isInterceptActive = Boolean(
+    props.isTimerActive || (isPlayerShotInFlight && !props.isCinematicMode)
+  );
+
+  const handleAnyIntercepted = useCallback(
     (info: MatchInterceptInfo) => {
-      props.onBallIntercepted?.({
-        segmentKind: info.segmentKind,
-        hitHeight: info.interceptPos.y,
-        isBajadaWindow: info.isBajadaWindow,
-        isAfterGlass: info.isAfterGlass,
-        isVolley: info.isVolley,
-      });
+      if (props.isTimerActive) {
+        props.onBallIntercepted?.({
+          segmentKind: info.segmentKind,
+          hitHeight: info.interceptPos.y,
+          isBajadaWindow: info.isBajadaWindow,
+          isAfterGlass: info.isAfterGlass,
+          isVolley: info.isVolley,
+        });
+      } else {
+        props.onOpponentIntercepted?.();
+      }
     },
-    [props.onBallIntercepted]
+    [props.isTimerActive, props.onBallIntercepted, props.onOpponentIntercepted]
   );
 
   // --- 5. VORSCHAU-FLUGBAHN AUS DERSELBEN GLASS-PHYSIK ---
-  const previewTargetZoneId =
-    isLocked && props.bestZones && props.bestZones.length > 0
-      ? props.bestZones[0]
-      : props.selectedZone;
+  // Nach eigenem Abschlag im Match ausblenden (im Trainer-Modus über bestZones weiterhin sichtbar)
+  const hidePreviewAfterSubmit =
+    isLocked && (!props.bestZones || props.bestZones.length === 0);
+
+  const previewTargetZoneId = hidePreviewAfterSubmit
+    ? null
+    : isLocked && props.bestZones && props.bestZones.length > 0
+    ? props.bestZones[0]
+    : props.selectedZone;
 
   const previewSim = useMemo(() => {
     if (!previewTargetZoneId) return null;
@@ -1312,7 +1409,7 @@ export default function TacticalData(
         shotAction={shotTrigger.hitter === "opp1" ? shotTrigger.action : null}
         shotTriggerKey={shotTrigger.hitter === "opp1" ? shotTrigger.key : 0}
         moveDelaySec={opp1MoveDelay}
-        moveSpeedMps={basePlayerMoveSpeed}
+        moveSpeedMps={opp1MoveSpeed}
         snapImmediate={Boolean(props.isIntroLineup)}
         onArrivedAtTarget={props.hitterId === "opp1" ? handleHitterArrived : undefined}
         hidePlayerLabels={props.hidePlayerLabels}
@@ -1332,7 +1429,7 @@ export default function TacticalData(
         shotAction={shotTrigger.hitter === "opp2" ? shotTrigger.action : null}
         shotTriggerKey={shotTrigger.hitter === "opp2" ? shotTrigger.key : 0}
         moveDelaySec={opp2MoveDelay}
-        moveSpeedMps={basePlayerMoveSpeed}
+        moveSpeedMps={opp2MoveSpeed}
         snapImmediate={Boolean(props.isIntroLineup)}
         onArrivedAtTarget={props.hitterId === "opp2" ? handleHitterArrived : undefined}
         hidePlayerLabels={props.hidePlayerLabels}
@@ -1350,10 +1447,11 @@ export default function TacticalData(
           isCinematicMode={props.isCinematicMode}
           launchDelaySec={SHOT_IMPACT_DELAY_SEC}
           matchSim={activeMatchSim}
-          interceptInfo={interceptCalc.info}
+          interceptInfo={activeInterceptInfo}
+          isInterceptActive={isInterceptActive}
           isTimerPhase={props.isTimerActive}
           ballSimTimeRef={ballSimTimeRef}
-          onIntercepted={handleBallIntercepted}
+          onIntercepted={handleAnyIntercepted}
         />
       )}
 
@@ -1483,9 +1581,15 @@ export default function TacticalData(
           }
         }
 
+        // Im Profi-Modus beim gegnerischen Schlag nur Flugbahn bis 1. Aufsprung zeigen (Scheibe selbst lesen)
+        const visibleSegments =
+          props.profiMode && props.isTimerActive
+            ? previewSim.segments.filter((s) => s.kind === "approach")
+            : previewSim.segments;
+
         return (
           <group key={`preview-${previewTargetZoneId}-${sType}-${lineColor}`}>
-            {previewSim.segments.map((seg, idx) => {
+            {visibleSegments.map((seg, idx) => {
               if (seg.points.length < 2) return null;
               const pts = seg.points.map((p) => [p.x, p.y, p.z] as [number, number, number]);
               const isPrimary = seg.kind === "approach";
@@ -1503,7 +1607,7 @@ export default function TacticalData(
                   dashSize={0.32}
                   gapSize={0.2}
                   transparent
-                  opacity={props.profiMode ? (isPrimary ? 0.55 : 0.25) : isPrimary ? 0.92 : 0.48}
+                  opacity={props.profiMode ? (isPrimary ? 0.45 : 0.25) : isPrimary ? 0.92 : 0.48}
                 />
               );
             })}
