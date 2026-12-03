@@ -1066,27 +1066,52 @@ export default function TacticalData(
       ? props.bestZones[0]
       : props.selectedZone;
 
-  const previewSim = useMemo(() => {
+    const previewSim = useMemo(() => {
     if (!previewTargetZoneId) return null;
     const pStart = getFrontPos3D(ballStartSide, props.positions.ball.zone);
     const pTarget = getZoneCenter3D(ballTargetSide, previewTargetZoneId);
     const sType = props.previewShot || props.positions.ball.type || "DRIVE";
+    const upperSType = sType.toUpperCase();
+
+    // In der Planung zeigt die Vorschau das volle Potenzial (z. B. Por 3 bei Smash vom Netz)
+    let previewOutcome: MatchOutcome = props.isTimerActive ? "playable" : matchOutcome;
+    if (!props.hasSubmitted && !props.isTimerActive && !props.isAiActive) {
+      const hitFromZoneId = props.positions[props.hitterId] || props.positions.you;
+      const hRow = parseInt(hitFromZoneId?.[1] || "1", 10);
+      const tRow = parseInt(previewTargetZoneId?.[1] || "1", 10);
+
+      const canShowSmashPotential =
+        upperSType.includes("SMASH") && hRow >= 3 && tRow <= 3;
+      const canShowChiquitaPotential =
+        upperSType.includes("CHIQUITA") && tRow >= 4;
+
+      if (canShowSmashPotential || canShowChiquitaPotential) {
+        previewOutcome = "winner";
+      }
+    }
+
     return calculateMatchTrajectory({
       startPos: { x: pStart.x, z: pStart.z },
       bouncePos: { x: pTarget.x, z: pTarget.z },
       shotType: sType,
-      outcome: props.isTimerActive ? "playable" : matchOutcome,
+      outcome: previewOutcome,
     });
   }, [
     previewTargetZoneId,
     ballStartSide,
     ballTargetSide,
     props.positions.ball.zone,
+    props.positions.you,
+    props.positions.partner,
+    props.hitterId,
     props.previewShot,
     props.positions.ball.type,
+    props.hasSubmitted,
     props.isTimerActive,
+    props.isAiActive,
     matchOutcome,
   ]);
+
 
   return (
     <group name="TacticalData">
