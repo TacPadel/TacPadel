@@ -1303,18 +1303,17 @@ const MATCH_SHOT_PROFILES: Record<string, ShotPhysicsProfile> = {
     glassVySpinKick: 0.95,
   },
   // Winner-Smash (Por 3 über Seitenwand oder Rückprall übers Netz)
-  SMASH_WINNER: {
-  startY: 2.68,
-  baseSpeed: 27.5,
-  floorHorizKeep: 0.46,
-  floorBounceVy: 8.85,
-  glassHorizRest: 0.66,
-  glassTangentialKeep: 0.92,
-  glassVyFactor: 0.68,
-  glassVySpinKick: 2.75,
-  backGlassSideKick: 1.75,
-},
-
+    SMASH_WINNER: {
+    startY: 2.68,
+    baseSpeed: 27.5,
+    floorHorizKeep: 0.46,
+    floorBounceVy: 8.85,
+    glassHorizRest: 0.66,
+    glassTangentialKeep: 0.92,
+    glassVyFactor: 0.68,
+    glassVySpinKick: 2.75,
+    backGlassSideKick: 1.75,
+  },
 };
 
 function resolveMatchProfile(
