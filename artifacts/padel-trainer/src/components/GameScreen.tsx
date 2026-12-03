@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import { Capacitor } from "@capacitor/core";
 import { Haptics } from "@capacitor/haptics";
 import { supabase } from "../lib/supabase";
+import { getMatchFlightDurationMs, type MatchOutcome } from "../lib/glassPhysics";
 
 import {
   SHOT_TYPES,
@@ -14,7 +15,6 @@ import {
   evaluatePlayerShot,
   calculateSmartAITurn,
 } from "../engine/GameLogic";
-import { getMatchFlightDurationMs, type MatchOutcome } from "../lib/glassPhysics";
 import { soundManager } from "../lib/SoundManager";
 import {
   recordMatchTurn,
@@ -878,15 +878,6 @@ export default function GameScreen() {
 
   const [flashMsg, setFlashMsg] = useState<{ text: string; color: string } | null>(null);
   const flashTimeoutRef = useRef<NodeJS.Timeout | null>(null);
-  const resultOverlayTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (resultOverlayTimeoutRef.current) {
-        clearTimeout(resultOverlayTimeoutRef.current);
-      }
-    };
-  }, []);
 
   const showFlash = (text: string, color: string = "text-white", duration: number = 2000) => {
     if (flashTimeoutRef.current) clearTimeout(flashTimeoutRef.current);
@@ -1486,10 +1477,7 @@ export default function GameScreen() {
 
         if (staminaModeEnabled && (staminaRef.current.you <= 0 || staminaRef.current.partner <= 0)) {
           if (finalAiResult !== "perfect" && !finalAiResult?.startsWith("error")) {
-            calcDuration = Math.max(
-              physicsFlightMs + LAUNCH_DELAY_MS,
-              Math.round(calcDuration * 0.72)
-            );
+            calcDuration = Math.max(physicsFlightMs + LAUNCH_DELAY_MS, Math.round(calcDuration * 0.72));
           }
         }
 
@@ -1644,11 +1632,7 @@ export default function GameScreen() {
           setTurnMessage(finalAiMessage);
 
           setPhase("player_animating");
-          if (resultOverlayTimeoutRef.current) {
-            clearTimeout(resultOverlayTimeoutRef.current);
-          }
-          resultOverlayTimeoutRef.current = setTimeout(() => {
-            resultOverlayTimeoutRef.current = null;
+          setTimeout(() => {
             setShowResultOverlay(true);
           }, calcDuration + 400);
           return;
@@ -1699,13 +1683,7 @@ export default function GameScreen() {
       (turnResultRef.current && turnResultRef.current.startsWith("error"))
     ) {
       setPhase("player_animating");
-      if (resultOverlayTimeoutRef.current) {
-        clearTimeout(resultOverlayTimeoutRef.current);
-      }
-      resultOverlayTimeoutRef.current = setTimeout(() => {
-        resultOverlayTimeoutRef.current = null;
-        setShowResultOverlay(true);
-      }, 1200);
+      setTimeout(() => setShowResultOverlay(true), 1200);
       return;
     }
 
@@ -1920,11 +1898,7 @@ export default function GameScreen() {
       }));
 
       setPhase("player_animating");
-      if (resultOverlayTimeoutRef.current) {
-        clearTimeout(resultOverlayTimeoutRef.current);
-      }
-      resultOverlayTimeoutRef.current = setTimeout(() => {
-        resultOverlayTimeoutRef.current = null;
+      setTimeout(() => {
         setShowResultOverlay(true);
       }, 1500);
     }
@@ -1935,21 +1909,6 @@ export default function GameScreen() {
   const handleBallIntercepted = useCallback(() => {
     if (phaseRef.current !== "timer_running") return;
     finishInterceptRef.current();
-  }, []);
-
-  const handleOpponentIntercepted = useCallback(() => {
-    if (phaseRef.current !== "player_animating") return;
-    if (resultOverlayTimeoutRef.current) {
-      clearTimeout(resultOverlayTimeoutRef.current);
-      resultOverlayTimeoutRef.current = null;
-    }
-    if (localStorage.getItem("tacpadel_sound") !== "false") {
-      soundManager.play("hit_soft");
-    }
-    resultOverlayTimeoutRef.current = setTimeout(() => {
-      resultOverlayTimeoutRef.current = null;
-      setShowResultOverlay(true);
-    }, 250);
   }, []);
 
   useEffect(() => {
@@ -2469,7 +2428,7 @@ export default function GameScreen() {
     setTurnMessage(message);
     handleTurnResult(currentTurnResult, chosenShot);
 
-    const playerOutcome: MatchOutcome =
+   const playerOutcome: MatchOutcome =
       currentTurnResult === "perfect"
         ? "winner"
         : currentTurnResult && currentTurnResult.startsWith("error")
@@ -2496,11 +2455,7 @@ export default function GameScreen() {
     else if (currentTurnResult === "perfect") fColor = "text-cyan-400";
 
     showFlash(tTitle, fColor, 2500);
-    if (resultOverlayTimeoutRef.current) {
-      clearTimeout(resultOverlayTimeoutRef.current);
-    }
-    resultOverlayTimeoutRef.current = setTimeout(() => {
-      resultOverlayTimeoutRef.current = null;
+    setTimeout(() => {
       setShowResultOverlay(true);
     }, pFlightTime + 300);
   };
@@ -2680,10 +2635,6 @@ export default function GameScreen() {
     if (!showResultOverlay) return;
 
     setShowResultOverlay(false);
-    if (resultOverlayTimeoutRef.current) {
-      clearTimeout(resultOverlayTimeoutRef.current);
-      resultOverlayTimeoutRef.current = null;
-    }
     setActiveGearBoostMsg(null);
     setRallySaved(false);
 
@@ -4377,7 +4328,6 @@ export default function GameScreen() {
             validInterceptZones={validInterceptZones}
             aiTrajectory={aiTrajectory}
             onBallIntercepted={handleBallIntercepted}
-            onOpponentIntercepted={handleOpponentIntercepted}
             onZoneClick={(id) => {
               if (phase === "player_planning" && activeChar === hitterId)
                 updateCommand(activeChar, { target: id });
