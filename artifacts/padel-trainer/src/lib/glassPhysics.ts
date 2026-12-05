@@ -258,7 +258,7 @@ const SHOT_PROFILES: Record<LabShotType, ShotPhysicsProfile> = {
     glassHorizRest: 0.46,
     glassTangentialKeep: 0.82,
     glassVyFactor: 0.22,
-    glassVySpinKick: -1.55, // Zwingt den Ball am Glas steil nach unten
+    glassVySpinKick: -1.55,
   },
   BAJADA: {
     startY: 1.95,
@@ -279,7 +279,7 @@ const SHOT_PROFILES: Record<LabShotType, ShotPhysicsProfile> = {
     glassTangentialKeep: 0.92,
     glassVyFactor: 0.68,
     glassVySpinKick: 2.65,
-    backGlassSideKick: 1.65, // Seitlicher Kick nach Rückscheibe Richtung 3m-Seitenwand
+    backGlassSideKick: 1.65,
   },
   VOLLEY: {
     startY: 1.35,
@@ -1185,6 +1185,7 @@ export interface MatchInterceptInfo {
   isBajadaWindow: boolean;
   isAfterGlass: boolean;
   isVolley: boolean;
+  hasGlassLock: boolean;
 }
 
 // Feinjustierte Match-Profile:
@@ -1303,7 +1304,7 @@ const MATCH_SHOT_PROFILES: Record<string, ShotPhysicsProfile> = {
     glassVySpinKick: 0.95,
   },
   // Winner-Smash (Por 3 über Seitenwand oder Rückprall übers Netz)
-    SMASH_WINNER: {
+  SMASH_WINNER: {
     startY: 2.68,
     baseSpeed: 27.5,
     floorHorizKeep: 0.46,
@@ -1540,7 +1541,6 @@ export function calculateMatchTrajectory(params: {
           time: totalTime,
         });
 
-        // Seitenglas etwas kompakter dämpfen, damit der Ball sauber zur Mitte öffnet
         const sideRest = isMesh ? 0.42 : profile.glassHorizRest * 0.90;
         vx = -Math.sign(curPos.x) * Math.abs(vx) * sideRest;
         vz = vz * (isMesh ? 0.70 : profile.glassTangentialKeep);
@@ -1725,111 +1725,6 @@ export function sampleMatchTrajectoryAtTime(
   return { pos: last.pos.clone(), segmentKind: last.segmentKind };
 }
 
-export function resolveMatchIntercept(params: {
-  sim: MatchTrajectoryResult;
-  playerStartPos: { x: number; z: number };
-  targetZonePos: { x: number; z: number };
-  currentBallTime?: number;
-  isValidByGameLogic?: boolean;
-  preferAfterGlass?: boolean;
-}): MatchInterceptInfo {
-  const {
-    sim,
-    playerStartPos,
-    targetZonePos,
-    currentBallTime = 0,
-    isValidByGameLogic,
-    preferAfterGlass = false,
-  } = params;
-
-  const fallbackPos = sim.sweetspot.clone();
-
-  // Balance-Schutz: Wenn GameLogic die Zone bereits als falsch einstuft, fliegt der Ball sichtbar vorbei
-  if (isValidByGameLogic === false || sim.exitedCourt === "por_3" || sim.exitedCourt === "por_4") {
-    return {
-      canIntercept: false,
-      interceptTime: sim.totalDuration,
-      interceptPos: fallbackPos,
-      segmentKind: "after_glass",
-      isBajadaWindow: false,
-      isAfterGlass: false,
-      isVolley: false,
-    };
-  }
-
-  const runDist = Math.hypot(
-    targetZonePos.x - playerStartPos.x,
-    targetZonePos.z - playerStartPos.z
-  );
-  // 1 Nachbarfeld (bis 2.2 m) erlaubt direkten Ausfallschritt zum Volley; lange Sprints von hinten nach vorne bleiben blockiert
-  const minSprintTime = runDist > 2.2 ? (runDist - 1.6) / 5.2 + 0.12 : 0;
-
-  const playableSamples = sim.samples.filter((s) => {
-    if (s.pos.z <= 0.35) return false;
-    if (s.segmentKind === "approach") {
-      return s.pos.y >= 0.85 && s.pos.y <= 2.15 && s.time >= minSprintTime;
-    }
-    return s.pos.y >= 0.32 && s.pos.y <= 2.25;
-  });
-
-  if (playableSamples.length === 0) {
-    return {
-      canIntercept: Boolean(isValidByGameLogic),
-      interceptTime: Math.max(currentBallTime + 0.15, sim.totalDuration * 0.7),
-      interceptPos: new THREE.Vector3(targetZonePos.x, Math.max(0.85, fallbackPos.y), targetZonePos.z),
-      segmentKind: sim.glassHits.length > 0 ? "after_glass" : "to_glass",
-      isBajadaWindow: sim.isBajadaWindow,
-      isAfterGlass: sim.glassHits.length > 0,
-      isVolley: false,
-    };
-  }
-
-  const upcoming = playableSamples.filter((s) => s.time >= Math.max(0, currentBallTime - 0.08));
-  const pool = upcoming.length > 0 ? upcoming : playableSamples;
-
-  const hasGlass = sim.glassHits.length > 0;
-  const afterGlassPool = pool.filter((s) => s.segmentKind === "after_glass");
-  const wantGlass =
-    hasGlass &&
-    afterGlassPool.length > 0 &&
-    (preferAfterGlass || currentBallTime >= sim.firstBounceTime * 0.92);
-
-  const searchPool = wantGlass ? afterGlassPool : pool;
-
-  let bestSample = searchPool[0];
-  let bestScore = Infinity;
-
-  for (const s of searchPool) {
-    const dist2D = Math.hypot(s.pos.x - targetZonePos.x, s.pos.z - targetZonePos.z);
-    const heightPenalty = Math.abs(s.pos.y - (s.segmentKind === "after_glass" ? 1.25 : 1.05)) * 0.22;
-    const score = dist2D + heightPenalty;
-    if (score < bestScore) {
-      bestScore = score;
-      bestSample = s;
-    }
-  }
-
-  const distAtBest = Math.hypot(
-    bestSample.pos.x - targetZonePos.x,
-    bestSample.pos.z - targetZonePos.z
-  );
-
-  const reachable = isValidByGameLogic === true ? true : distAtBest <= 2.15;
-
-  const clampedHitPos = bestSample.pos.clone();
-  clampedHitPos.y = Math.max(0.55, Math.min(2.15, clampedHitPos.y));
-
-  return {
-    canIntercept: reachable,
-    interceptTime: bestSample.time,
-    interceptPos: clampedHitPos,
-    segmentKind: bestSample.segmentKind,
-    isBajadaWindow: sim.isBajadaWindow && bestSample.segmentKind === "after_glass",
-    isAfterGlass: bestSample.segmentKind === "after_glass",
-    isVolley: bestSample.segmentKind === "approach",
-  };
-}
-
 const MATCH_ZONE_LETTERS = ["A", "B", "C", "D", "E"];
 
 function zoneIdToCourtXZ(
@@ -1858,6 +1753,310 @@ function zoneIdToCourtXZ(
   return { x, z };
 }
 
+function courtXZToZoneId(side: "left" | "right", x: number, z: number): string {
+  const colIdx = Math.max(0, Math.min(4, Math.floor((x + 5) / 2)));
+  const row =
+    side === "left"
+      ? Math.max(1, Math.min(5, Math.floor((10 - z) / 2) + 1))
+      : Math.max(1, Math.min(5, Math.floor((z + 10) / 2) + 1));
+  return `${MATCH_ZONE_LETTERS[colIdx]}${row}`;
+}
+
+/** Liefert alle spielbaren Zonen entlang der Flugbahn NACH dem Scheibenkontakt */
+export function getPostGlassInterceptZones(
+  sim: MatchTrajectoryResult,
+  side: "left" | "right" = "left"
+): string[] {
+  if (sim.glassHits.length === 0) return [];
+
+  const isRightSide = side === "right";
+  const zones: string[] = [];
+  const addUnique = (zId: string) => {
+    if (!zones.includes(zId)) zones.push(zId);
+  };
+
+  for (const s of sim.samples) {
+    if (s.segmentKind !== "after_glass") continue;
+    if (isRightSide ? s.pos.z >= -0.35 : s.pos.z <= 0.35) continue;
+    if (s.pos.y < 0.28 || s.pos.y > 2.35) continue;
+    addUnique(courtXZToZoneId(side, s.pos.x, s.pos.z));
+  }
+
+  if (zones.length === 0 && (isRightSide ? sim.sweetspot.z < -0.35 : sim.sweetspot.z > 0.35)) {
+    addUnique(courtXZToZoneId(side, sim.sweetspot.x, sim.sweetspot.z));
+  }
+
+  return zones;
+}
+
+export function resolveMatchIntercept(params: {
+  sim: MatchTrajectoryResult;
+  playerStartPos: { x: number; z: number };
+  targetZonePos: { x: number; z: number };
+  targetZoneId?: string;
+  side?: "left" | "right";
+  currentBallTime?: number;
+  hasHitGlass?: boolean;
+  isValidByGameLogic?: boolean;
+  preferAfterGlass?: boolean;
+}): MatchInterceptInfo {
+  const {
+    sim,
+    playerStartPos,
+    targetZonePos,
+    targetZoneId,
+    side = "left",
+    currentBallTime = 0,
+    hasHitGlass = false,
+    isValidByGameLogic,
+    preferAfterGlass = false,
+  } = params;
+
+  const isRightSide = side === "right";
+  const fallbackPos = sim.sweetspot.clone();
+  const sUpper = (sim.shotType || "").toUpperCase();
+  const isServe = sUpper.includes("AUFSCHLAG");
+
+  const hasGlass = sim.glassHits.length > 0;
+  const firstGlassTime = hasGlass ? sim.glassHits[0].time : Infinity;
+  const glassAlreadyHit = hasGlass && (hasHitGlass || currentBallTime >= firstGlassTime - 0.02);
+
+  if (
+    sim.exitedCourt === "por_3" ||
+    sim.exitedCourt === "por_4" ||
+    sim.exitedCourt === "return_over_net"
+  ) {
+    return {
+      canIntercept: false,
+      interceptTime: sim.totalDuration,
+      interceptPos: fallbackPos,
+      segmentKind: "after_glass",
+      isBajadaWindow: false,
+      isAfterGlass: false,
+      isVolley: false,
+      hasGlassLock: glassAlreadyHit,
+    };
+  }
+
+  const pickBestSample = (
+    pool: TrajectorySample[],
+    preferredY: number
+  ): { sample: TrajectorySample; dist2D: number } | null => {
+    if (pool.length === 0) return null;
+    let best = pool[0];
+    let bestScore = Infinity;
+    let bestDist = Infinity;
+
+    for (const s of pool) {
+      const dist2D = Math.hypot(s.pos.x - targetZonePos.x, s.pos.z - targetZonePos.z);
+      const heightPenalty = Math.abs(s.pos.y - preferredY) * 0.22;
+      const score = dist2D + heightPenalty;
+      if (score < bestScore) {
+        bestScore = score;
+        bestDist = dist2D;
+        best = s;
+      }
+    }
+
+    return { sample: best, dist2D: bestDist };
+  };
+
+  const buildHit = (sample: TrajectorySample): MatchInterceptInfo => {
+    const clampedHitPos = sample.pos.clone();
+    clampedHitPos.y = Math.max(0.55, Math.min(2.15, clampedHitPos.y));
+    return {
+      canIntercept: true,
+      interceptTime: sample.time,
+      interceptPos: clampedHitPos,
+      segmentKind: sample.segmentKind,
+      isBajadaWindow: sim.isBajadaWindow && sample.segmentKind === "after_glass",
+      isAfterGlass: sample.segmentKind === "after_glass",
+      isVolley: sample.segmentKind === "approach",
+      hasGlassLock: glassAlreadyHit,
+    };
+  };
+
+  const resolvedZoneId =
+    targetZoneId || courtXZToZoneId(side, targetZonePos.x, targetZonePos.z);
+
+  // =========================================================================
+  // 1. SCHEIBEN-SPERRE: Ball hat das Glas bereits berührt -> NUR noch after_glass!
+  // =========================================================================
+  if (glassAlreadyHit) {
+    const afterGlassZones = getPostGlassInterceptZones(sim, side);
+    const allAfterGlass = sim.samples.filter(
+      (s) =>
+        s.segmentKind === "after_glass" &&
+        (isRightSide ? s.pos.z < -0.35 : s.pos.z > 0.35) &&
+        s.pos.y >= 0.28 &&
+        s.pos.y <= 2.35
+    );
+    const upcomingAfterGlass = allAfterGlass.filter(
+      (s) => s.time >= Math.max(firstGlassTime, currentBallTime - 0.06)
+    );
+    const pool = upcomingAfterGlass.length > 0 ? upcomingAfterGlass : allAfterGlass;
+    const match = pickBestSample(pool, 1.25);
+
+    const isZoneOnReboundPath = afterGlassZones.includes(resolvedZoneId);
+    if (!match || (!isZoneOnReboundPath && match.dist2D > 1.45)) {
+      return {
+        canIntercept: false,
+        interceptTime: sim.totalDuration,
+        interceptPos: fallbackPos,
+        segmentKind: "after_glass",
+        isBajadaWindow: false,
+        isAfterGlass: false,
+        isVolley: false,
+        hasGlassLock: true,
+      };
+    }
+
+    return buildHit(match.sample);
+  }
+
+  // =========================================================================
+  // 2. BALL KOMMT NOCH ANS GLAS (hat Scheibe noch nicht berührt):
+  //    Entweder früh VOR der Scheibe treffen ODER auf der after_glass-Bahn warten
+  // =========================================================================
+  const runDist = Math.hypot(
+    targetZonePos.x - playerStartPos.x,
+    targetZonePos.z - playerStartPos.z
+  );
+  // 1 Nachbarfeld (bis 2.2 m) erlaubt direkten Ausfallschritt zum Volley; lange Sprints von hinten nach vorne bleiben blockiert
+  const minSprintTime = runDist > 2.2 ? (runDist - 1.6) / 5.2 + 0.12 : 0;
+
+  if (hasGlass) {
+    const afterGlassZones = getPostGlassInterceptZones(sim, side);
+
+    const beforeGlassPool = sim.samples.filter((s) => {
+      if (isRightSide ? s.pos.z >= -0.35 : s.pos.z <= 0.35) return false;
+      if (s.time < Math.max(0, currentBallTime - 0.05)) return false;
+      if (s.segmentKind === "approach") {
+        // Beim Aufschlag darf niemals per Volley geblockt werden
+        if (isServe) return false;
+        return s.pos.y >= 0.85 && s.pos.y <= 2.15 && s.time >= minSprintTime;
+      }
+      if (s.segmentKind === "to_glass") {
+        return s.pos.y >= 0.32 && s.pos.y <= 2.25;
+      }
+      return false;
+    });
+
+    const afterGlassPool = sim.samples.filter(
+      (s) =>
+        s.segmentKind === "after_glass" &&
+        (isRightSide ? s.pos.z < -0.35 : s.pos.z > 0.35) &&
+        s.pos.y >= 0.28 &&
+        s.pos.y <= 2.35
+    );
+
+    const beforeMatch = pickBestSample(beforeGlassPool, 1.05);
+    const afterMatch = pickBestSample(afterGlassPool, 1.25);
+
+    const canHitBeforeGlass = Boolean(beforeMatch && beforeMatch.dist2D <= 1.65);
+    const canHitAfterGlass = Boolean(
+      afterMatch && (afterGlassZones.includes(resolvedZoneId) || afterMatch.dist2D <= 1.55)
+    );
+
+    // Wenn der Spieler bewusst die Rückprall-Zone gewählt hat -> Abpraller nach Scheibe abwarten
+    if (preferAfterGlass && canHitAfterGlass && afterMatch) {
+      return buildHit(afterMatch.sample);
+    }
+
+    // Wenn das angeklickte Feld klar vor der Scheibe erreichbar ist -> vor der Scheibe spielen
+    if (canHitBeforeGlass && beforeMatch) {
+      return buildHit(beforeMatch.sample);
+    }
+
+    // Wenn das angeklickte Feld auf der Rückprall-Bahn liegt -> nach der Scheibe abfangen
+    if (canHitAfterGlass && afterMatch) {
+      return buildHit(afterMatch.sample);
+    }
+
+    return {
+      canIntercept: false,
+      interceptTime: sim.totalDuration,
+      interceptPos: fallbackPos,
+      segmentKind: "after_glass",
+      isBajadaWindow: false,
+      isAfterGlass: false,
+      isVolley: false,
+      hasGlassLock: false,
+    };
+  }
+
+  // =========================================================================
+  // 3. BALL OHNE SCHEIBENKONTAKT (z. B. Chiquita, kurzer Volley, Block)
+  // =========================================================================
+  if (isValidByGameLogic === false) {
+    return {
+      canIntercept: false,
+      interceptTime: sim.totalDuration,
+      interceptPos: fallbackPos,
+      segmentKind: "to_glass",
+      isBajadaWindow: false,
+      isAfterGlass: false,
+      isVolley: false,
+      hasGlassLock: false,
+    };
+  }
+
+  const playableSamples = sim.samples.filter((s) => {
+    if (isRightSide ? s.pos.z >= -0.35 : s.pos.z <= 0.35) return false;
+    if (s.segmentKind === "approach") {
+      if (isServe) return false;
+      return s.pos.y >= 0.85 && s.pos.y <= 2.15 && s.time >= minSprintTime;
+    }
+    return s.pos.y >= 0.32 && s.pos.y <= 2.25;
+  });
+
+  if (playableSamples.length === 0) {
+    return {
+      canIntercept: Boolean(isValidByGameLogic),
+      interceptTime: Math.max(currentBallTime + 0.15, sim.totalDuration * 0.7),
+      interceptPos: new THREE.Vector3(targetZonePos.x, Math.max(0.85, fallbackPos.y), targetZonePos.z),
+      segmentKind: "to_glass",
+      isBajadaWindow: false,
+      isAfterGlass: false,
+      isVolley: false,
+      hasGlassLock: false,
+    };
+  }
+
+  const upcoming = playableSamples.filter((s) => s.time >= Math.max(0, currentBallTime - 0.08));
+  const pool = upcoming.length > 0 ? upcoming : playableSamples;
+  const bestMatch = pickBestSample(pool, 1.05);
+
+  if (!bestMatch) {
+    return {
+      canIntercept: false,
+      interceptTime: sim.totalDuration,
+      interceptPos: fallbackPos,
+      segmentKind: "to_glass",
+      isBajadaWindow: false,
+      isAfterGlass: false,
+      isVolley: false,
+      hasGlassLock: false,
+    };
+  }
+
+  const reachable = isValidByGameLogic === true ? true : bestMatch.dist2D <= 2.15;
+  if (!reachable) {
+    return {
+      canIntercept: false,
+      interceptTime: sim.totalDuration,
+      interceptPos: fallbackPos,
+      segmentKind: bestMatch.sample.segmentKind,
+      isBajadaWindow: false,
+      isAfterGlass: false,
+      isVolley: false,
+      hasGlassLock: false,
+    };
+  }
+
+  return buildHit(bestMatch.sample);
+}
+
 /** Gibt die reale physikalische Flugdauer (in ms) exakt identisch zu TacticalData zurück */
 export function getMatchFlightDurationMs(params: {
   startSide: "left" | "right";
@@ -1879,6 +2078,7 @@ export function getMatchFlightDurationMs(params: {
 
   return Math.round(sim.totalDuration * 1000);
 }
+
 export const SMART_AI_TACSCORE_THRESHOLD = 3000;
 
 export interface AiPadelInterceptResult {
@@ -1888,15 +2088,6 @@ export interface AiPadelInterceptResult {
   interceptZone: string;
   interceptTime: number;
   interceptPos: THREE.Vector3;
-}
-
-function courtXZToZoneId(side: "left" | "right", x: number, z: number): string {
-  const colIdx = Math.max(0, Math.min(4, Math.floor((x + 5) / 2)));
-  const row =
-    side === "left"
-      ? Math.max(1, Math.min(5, Math.floor((10 - z) / 2) + 1))
-      : Math.max(1, Math.min(5, Math.floor((z + 10) / 2) + 1));
-  return `${MATCH_ZONE_LETTERS[colIdx]}${row}`;
 }
 
 function pickOpponentForZone(
