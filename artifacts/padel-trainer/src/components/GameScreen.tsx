@@ -3,7 +3,6 @@ import { motion, AnimatePresence } from "framer-motion";
 import { Capacitor } from "@capacitor/core";
 import { Haptics } from "@capacitor/haptics";
 import { supabase } from "../lib/supabase";
-import { getMatchFlightDurationMs, type MatchOutcome } from "../lib/glassPhysics";
 
 import {
   SHOT_TYPES,
@@ -15,6 +14,11 @@ import {
   evaluatePlayerShot,
   calculateSmartAITurn,
 } from "../engine/GameLogic";
+import {
+  getMatchFlightDurationMs,
+  resolveAiPadelIntercept,
+  type MatchOutcome,
+} from "../lib/glassPhysics";
 import { soundManager } from "../lib/SoundManager";
 import {
   recordMatchTurn,
@@ -605,6 +609,11 @@ export default function GameScreen() {
       setStaminaModeEnabled(false);
     }
   }, []);
+
+  const effectiveAiDifficulty = activeTournamentId
+    ? (activeTournamentDifficulty > 0 ? activeTournamentDifficulty : tacScore) +
+      (activeTournamentRound - 1) * 100
+    : tacScore;
 
   const isProfi =
     activeTournamentId !== null ? activeTournamentDifficulty >= 4000 : tacScore >= 4000;
@@ -1300,20 +1309,13 @@ export default function GameScreen() {
           }
         }
 
-        let currentAiDifficulty = tacScore;
-        if (activeTournamentId) {
-          currentAiDifficulty =
-            activeTournamentDifficulty > 0 ? activeTournamentDifficulty : tacScore;
-          currentAiDifficulty += (activeTournamentRound - 1) * 100;
-        }
-
         const brain = calculateSmartAITurn(
           ballLandedAt,
           courtState.you,
           courtState.partner,
           isAiServing,
           lastShotQuality,
-          currentAiDifficulty,
+          effectiveAiDifficulty,
           courtState.ball.type,
           aiShotHistory,
           serveNumber,
@@ -1477,7 +1479,10 @@ export default function GameScreen() {
 
         if (staminaModeEnabled && (staminaRef.current.you <= 0 || staminaRef.current.partner <= 0)) {
           if (finalAiResult !== "perfect" && !finalAiResult?.startsWith("error")) {
-            calcDuration = Math.max(physicsFlightMs + LAUNCH_DELAY_MS, Math.round(calcDuration * 0.72));
+            calcDuration = Math.max(
+              physicsFlightMs + LAUNCH_DELAY_MS,
+              Math.round(calcDuration * 0.72)
+            );
           }
         }
 
@@ -1663,9 +1668,7 @@ export default function GameScreen() {
     totalPoints,
     isIntroPlaying,
     staminaModeEnabled,
-    activeTournamentId,
-    activeTournamentRound,
-    activeTournamentDifficulty,
+    effectiveAiDifficulty,
     activeAiProfile,
     partnerName,
     isRookie,
@@ -2428,7 +2431,7 @@ export default function GameScreen() {
     setTurnMessage(message);
     handleTurnResult(currentTurnResult, chosenShot);
 
-   const playerOutcome: MatchOutcome =
+    const playerOutcome: MatchOutcome =
       currentTurnResult === "perfect"
         ? "winner"
         : currentTurnResult && currentTurnResult.startsWith("error")
@@ -2685,13 +2688,25 @@ export default function GameScreen() {
       }
       setActiveScenario(null);
     } else {
+      const chosenShot = commands[hitterId].shot || "DRIVE";
+      const aimedTarget = commands[hitterId].target || "C4";
+      const aiRead = resolveAiPadelIntercept({
+        startZone: courtState.ball.zone,
+        targetZone: aimedTarget,
+        shotType: chosenShot,
+        opp1Zone: courtState.opp1,
+        opp2Zone: courtState.opp2,
+        aiDifficulty: effectiveAiDifficulty,
+      });
+      const actualOppBallZone = aiRead?.interceptZone || aimedTarget;
+
       setActiveScenario(null);
       setCourtState((prev) => ({
         ...prev,
         ball: {
           side: "right",
-          zone: commands[hitterId].target || "C4",
-          type: commands[hitterId].shot || "DRIVE",
+          zone: actualOppBallZone,
+          type: chosenShot,
         },
       }));
       resetSelections(hitterId, false);
@@ -4306,6 +4321,7 @@ export default function GameScreen() {
                 : []
             }
             profiMode={isProfi}
+            aiDifficulty={effectiveAiDifficulty}
             selectedZone={
               phase === "ai_prepare"
                 ? null
