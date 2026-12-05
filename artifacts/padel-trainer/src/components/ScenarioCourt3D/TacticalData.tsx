@@ -129,6 +129,56 @@ function getShotColor(schlagTyp: string): string {
   return "#ffffff";
 }
 
+/** Verteilt die Timer-Zeit beim Gegnerball gleichmäßig auf Flug übers Netz (55–65 %) und Boden/Scheibe */
+function getTimerSegmentScales(sim: MatchTrajectoryResult, availableSec: number) {
+  const total = Math.max(0.05, sim.totalDuration);
+  const tBounce = Math.max(0.05, Math.min(total - 0.05, sim.firstBounceTime));
+  const postDuration = Math.max(0.05, total - tBounce);
+
+  // Flache Schläge (Drive/Aufschlag) bekommen 55 % für den Flug übers Netz; Lobs behalten ihren größeren Anteil
+  const approachShare = Math.max(0.55, Math.min(0.65, tBounce / total));
+  const approachRealSec = Math.max(0.4, availableSec * approachShare);
+  const postRealSec = Math.max(0.3, availableSec * (1 - approachShare));
+
+  return {
+    approachScale: tBounce / approachRealSec,
+    postBounceScale: postDuration / postRealSec,
+  };
+}
+
+/** Berechnet die exakte reale Restzeit (in Sekunden) bis zum Treffpunkt – identisch für Ball & Spieler */
+function getRemainingTimerRealSec(
+  sim: MatchTrajectoryResult,
+  currentSimTime: number,
+  targetSimTime: number,
+  availableSec: number,
+  boostActive: boolean
+): number {
+  if (targetSimTime <= currentSimTime) return 0.28;
+  const { approachScale, postBounceScale } = getTimerSegmentScales(sim, availableSec);
+
+  const effApproachScale = boostActive
+    ? Math.min(0.72, approachScale * 1.35)
+    : approachScale;
+  const effPostScale = boostActive
+    ? Math.min(1.0, postBounceScale * 1.25)
+    : postBounceScale;
+
+  const tBounce = sim.firstBounceTime;
+  let realSec = 0;
+
+  if (currentSimTime < tBounce) {
+    const segEnd = Math.min(targetSimTime, tBounce);
+    realSec += (segEnd - currentSimTime) / Math.max(0.1, effApproachScale);
+  }
+  if (targetSimTime > tBounce) {
+    const segStart = Math.max(currentSimTime, tBounce);
+    realSec += (targetSimTime - segStart) / Math.max(0.1, effPostScale);
+  }
+
+  return Math.max(0.28, realSec);
+}
+
 const AnimatedBall = memo(function AnimatedBall({
   startPos,
   targetPos,
@@ -275,7 +325,7 @@ const AnimatedBall = memo(function AnimatedBall({
       return;
     }
 
-    // 2. Echte 3D-GlassPhysics-Flugbahn exakt an Timer-Dauer gekoppelt
+    // 2. Echte 3D-GlassPhysics-Flugbahn mit Segment-Ausgleich für den Gegnerball
     if (!matchSim) return;
 
     const activeIntercept = interceptRef.current;
@@ -286,9 +336,18 @@ const AnimatedBall = memo(function AnimatedBall({
     let timeScale = exactFitScale;
     if (isCinematicMode) {
       timeScale = 0.55;
-    } else if (isTimerPhase && activeIntercept?.canIntercept) {
-      // Nach gültigem Klick mindestens in Echtzeit (1.0x) bis zum Schläger durchziehen
-      timeScale = Math.max(1.0, exactFitScale);
+    } else if (isTimerPhase) {
+      const { approachScale, postBounceScale } = getTimerSegmentScales(matchSim, availableSec);
+      const isBeforeFirstBounce = ballSimTimeRef.current < matchSim.firstBounceTime;
+      const baseSegScale = isBeforeFirstBounce ? approachScale : postBounceScale;
+
+      if (activeIntercept?.canIntercept) {
+        timeScale = isBeforeFirstBounce
+          ? Math.min(0.72, baseSegScale * 1.35)
+          : Math.min(1.0, baseSegScale * 1.25);
+      } else {
+        timeScale = baseSegScale;
+      }
     }
 
     const nextSimTime = ballSimTimeRef.current + safeDelta * timeScale;
@@ -1009,15 +1068,17 @@ export default function TacticalData(
       preferAfterGlass,
     });
 
-    // Synchronisiere Laufgeschwindigkeit exakt mit der realen Restflugzeit bis zum Kontakt
+    // Synchronisiere Laufgeschwindigkeit exakt mit der realen Segment-Restzeit bis zum Kontakt
     let syncSpeedMps = basePlayerMoveSpeed;
     if (info.canIntercept) {
       const dist = Math.hypot(targetVec.x - startVec.x, targetVec.z - startVec.z);
       const availableSec = Math.max(0.8, (props.timerDuration || 3800) / 1000 - SHOT_IMPACT_DELAY_SEC);
-      const activeBallScale = Math.max(1.0, activeMatchSim.totalDuration / availableSec);
-      const remainingRealSec = Math.max(
-        0.28,
-        (info.interceptTime - ballSimTimeRef.current) / activeBallScale
+      const remainingRealSec = getRemainingTimerRealSec(
+        activeMatchSim,
+        ballSimTimeRef.current,
+        info.interceptTime,
+        availableSec,
+        true
       );
       if (dist > 0.1) {
         syncSpeedMps = Math.max(2.2, Math.min(5.2, dist / remainingRealSec));
@@ -1060,13 +1121,13 @@ export default function TacticalData(
     [props.onBallIntercepted]
   );
 
-  // --- 5. VORSCHAU-FLUGBAHN AUS DERSELBEN GLASS-PHYSIK ---
+  // --- 5. VORSCHAU-FLUGBAHN AUS DERSELBEN GLASS-PHYSIK (INKL. POR-3 / CHIQUITA-POTENZIAL) ---
   const previewTargetZoneId =
     isLocked && props.bestZones && props.bestZones.length > 0
       ? props.bestZones[0]
       : props.selectedZone;
 
-    const previewSim = useMemo(() => {
+  const previewSim = useMemo(() => {
     if (!previewTargetZoneId) return null;
     const pStart = getFrontPos3D(ballStartSide, props.positions.ball.zone);
     const pTarget = getZoneCenter3D(ballTargetSide, previewTargetZoneId);
@@ -1111,7 +1172,6 @@ export default function TacticalData(
     props.isAiActive,
     matchOutcome,
   ]);
-
 
   return (
     <group name="TacticalData">
@@ -1515,7 +1575,9 @@ export default function TacticalData(
               const pts = seg.points.map((p) => [p.x, p.y, p.z] as [number, number, number]);
               const isPrimary = seg.kind === "approach";
               const segColor =
-                seg.kind === "after_glass" && previewSim.isBajadaWindow && props.isTimerActive
+                !props.profiMode && seg.kind === "por_exit"
+                  ? "#facc15"
+                  : seg.kind === "after_glass" && previewSim.isBajadaWindow && props.isTimerActive
                   ? "#fb923c"
                   : lineColor;
               return (
