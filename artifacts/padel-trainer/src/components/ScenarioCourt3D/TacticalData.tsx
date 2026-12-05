@@ -16,6 +16,7 @@ import {
 } from "../../lib/loadout";
 import {
   calculateMatchTrajectory,
+  resolveAiPadelIntercept,
   resolveMatchIntercept,
   sampleMatchTrajectoryAtTime,
   type MatchInterceptInfo,
@@ -143,57 +144,6 @@ function getTimerSegmentScales(sim: MatchTrajectoryResult, availableSec: number)
   return {
     approachScale: tBounce / approachRealSec,
     postBounceScale: postDuration / postRealSec,
-  };
-}
-
-/** Berechnet den exakten Stopp-Punkt des Balls vor dem zuständigen Gegner (nur bei spielbaren Bällen) */
-function findOpponentIntercept(
-  sim: MatchTrajectoryResult,
-  oppTargetPos: THREE.Vector3
-): { interceptTime: number; interceptPos: THREE.Vector3 } | null {
-  if (sim.exitedCourt) return null;
-
-  // Treffpunkt leicht vor dem Gegner (Richtung Netz / +Z, da Gegner nach +Z schaut)
-  const racketX = oppTargetPos.x;
-  const racketZ = Math.min(-0.6, oppTargetPos.z + 0.45);
-
-  const postBounceSamples = sim.samples.filter(
-    (s) => s.pos.z < -0.35 && s.segmentKind !== "approach"
-  );
-  if (postBounceSamples.length === 0) return null;
-
-  const comfortableSamples = postBounceSamples.filter(
-    (s) => s.pos.y >= 0.48 && s.pos.y <= 2.15
-  );
-  const basePool = comfortableSamples.length > 0 ? comfortableSamples : postBounceSamples;
-
-  // Bei tiefen Bällen in Reihe 1 mit Scheiben-Kontakt erst nach der Scheibe abfangen
-  const isDeepBackRow = Math.abs(oppTargetPos.z) >= 8.0;
-  const afterGlassPool = basePool.filter((s) => s.segmentKind === "after_glass");
-  const searchPool =
-    isDeepBackRow && sim.glassHits.length > 0 && afterGlassPool.length > 0
-      ? afterGlassPool
-      : basePool;
-
-  let best = searchPool[0];
-  let bestScore = Infinity;
-
-  for (const s of searchPool) {
-    const dist2D = Math.hypot(s.pos.x - racketX, s.pos.z - racketZ);
-    const heightPenalty = Math.abs(s.pos.y - 1.05) * 0.25;
-    const score = dist2D + heightPenalty;
-    if (score < bestScore) {
-      bestScore = score;
-      best = s;
-    }
-  }
-
-  const stopPos = best.pos.clone();
-  stopPos.y = Math.max(0.55, Math.min(2.1, stopPos.y));
-
-  return {
-    interceptTime: best.time,
-    interceptPos: stopPos,
   };
 }
 
@@ -942,7 +892,7 @@ export default function TacticalData(
     ? props.selectedPartnerZone
     : props.positions.partner;
 
-  // --- 2. GEGNER: Laufen dem Ball entgegen, außer der Punkt ist direkt entschieden ---
+  // --- 2. ZENTRALE 3D-GLASS-PHYSIK FÜR DEN AKTIVEN BALL ---
   const isPointDecided = Boolean(
     props.turnResult === "perfect" || (props.turnResult && props.turnResult.startsWith("error"))
   );
@@ -954,6 +904,31 @@ export default function TacticalData(
       ? "error"
       : "playable";
 
+  const ballStartSide = props.positions.ball.side || "left";
+  const ballTargetSide = ballStartSide === "left" ? "right" : "left";
+  const ballStartPos = useMemo(
+    () => getFrontPos3D(ballStartSide, props.positions.ball.zone),
+    [ballStartSide, props.positions.ball.zone]
+  );
+  const ballTargetPos = useMemo(
+    () =>
+      props.hasSubmitted && props.selectedZone
+        ? getZoneCenter3D(ballTargetSide, props.selectedZone)
+        : null,
+    [props.hasSubmitted, props.selectedZone, ballTargetSide]
+  );
+
+  const activeMatchSim = useMemo(() => {
+    if (!ballTargetPos) return null;
+    return calculateMatchTrajectory({
+      startPos: { x: ballStartPos.x, z: ballStartPos.z },
+      bouncePos: { x: ballTargetPos.x, z: ballTargetPos.z },
+      shotType: props.positions.ball.type || "DRIVE",
+      outcome: matchOutcome,
+    });
+  }, [ballStartPos.x, ballStartPos.z, ballTargetPos?.x, ballTargetPos?.z, props.positions.ball.type, matchOutcome]);
+
+  // --- 3. GEGNER: Laufen dem Ball entgegen (ab > 3000 TS echtes Padel-Lesen: Volley & Scheibe) ---
   const hasExactOpponents =
     props.positions.opp1.startsWith("EXACT_") || props.positions.opp2.startsWith("EXACT_");
 
@@ -976,20 +951,48 @@ export default function TacticalData(
       !isPointDecided
   );
 
+  const aiPadelIntercept = useMemo(() => {
+    if (!isPlayerShotInFlight || props.isCinematicMode || !activeMatchSim || !props.selectedZone) {
+      return null;
+    }
+    return resolveAiPadelIntercept({
+      sim: activeMatchSim,
+      startZone: props.positions.ball.zone,
+      targetZone: props.selectedZone,
+      shotType: props.positions.ball.type || "DRIVE",
+      opp1Zone: props.positions.opp1,
+      opp2Zone: props.positions.opp2,
+      aiDifficulty: props.aiDifficulty ?? 0,
+    });
+  }, [
+    isPlayerShotInFlight,
+    props.isCinematicMode,
+    activeMatchSim,
+    props.positions.ball.zone,
+    props.selectedZone,
+    props.positions.ball.type,
+    props.positions.opp1,
+    props.positions.opp2,
+    props.aiDifficulty,
+  ]);
+
   const oppChaseZone = isPlayerShotInFlight
-    ? props.selectedZone!
+    ? aiPadelIntercept?.interceptZone || props.selectedZone!
     : isAiPreparingReturn
     ? props.positions.ball.zone
     : null;
 
-  const chasingOpp = oppChaseZone
-    ? getChasingOpponent(
-        oppChaseZone,
-        props.positions.opp1,
-        props.positions.opp2,
-        props.positions.ball.type || props.previewShot
-      )
-    : null;
+  const chasingOpp =
+    isPlayerShotInFlight && aiPadelIntercept
+      ? aiPadelIntercept.chasingOpp
+      : oppChaseZone
+      ? getChasingOpponent(
+          oppChaseZone,
+          props.positions.opp1,
+          props.positions.opp2,
+          props.positions.ball.type || props.previewShot
+        )
+      : null;
 
   const activeOpp1Zone = props.isIntroLineup
     ? introLineupZones.opp1
@@ -1015,31 +1018,6 @@ export default function TacticalData(
   const partnerPos = useMemo(() => getZoneCenter3D("left", activePartnerZone), [activePartnerZone]);
   const opp1Pos = useMemo(() => getZoneCenter3D("right", activeOpp1Zone), [activeOpp1Zone]);
   const opp2Pos = useMemo(() => getZoneCenter3D("right", activeOpp2Zone), [activeOpp2Zone]);
-
-  // --- 3. ZENTRALE 3D-GLASS-PHYSIK FÜR DEN AKTIVEN BALL ---
-  const ballStartSide = props.positions.ball.side || "left";
-  const ballTargetSide = ballStartSide === "left" ? "right" : "left";
-  const ballStartPos = useMemo(
-    () => getFrontPos3D(ballStartSide, props.positions.ball.zone),
-    [ballStartSide, props.positions.ball.zone]
-  );
-  const ballTargetPos = useMemo(
-    () =>
-      props.hasSubmitted && props.selectedZone
-        ? getZoneCenter3D(ballTargetSide, props.selectedZone)
-        : null,
-    [props.hasSubmitted, props.selectedZone, ballTargetSide]
-  );
-
-  const activeMatchSim = useMemo(() => {
-    if (!ballTargetPos) return null;
-    return calculateMatchTrajectory({
-      startPos: { x: ballStartPos.x, z: ballStartPos.z },
-      bouncePos: { x: ballTargetPos.x, z: ballTargetPos.z },
-      shotType: props.positions.ball.type || "DRIVE",
-      outcome: matchOutcome,
-    });
-  }, [ballStartPos.x, ballStartPos.z, ballTargetPos?.x, ballTargetPos?.z, props.positions.ball.type, matchOutcome]);
 
   // --- 4. LIVE-INTERCEPT WÄHREND TIMER_RUNNING (VOLLE LAUFGESCHWINDIGKEIT BLEIBT ERHALTEN) ---
   const interceptInfo = useMemo<MatchInterceptInfo | null>(() => {
@@ -1100,14 +1078,12 @@ export default function TacticalData(
     props.aiTrajectory?.reboundZone,
   ]);
 
-  // --- 4b. BALL-STOPP BEIM GEGNER (NUR BEI SPIELBAREN EIGENEN SCHLÄGEN) ---
-  const opponentInterceptInfo = useMemo(() => {
-    if (!isPlayerShotInFlight || props.isCinematicMode || !activeMatchSim || !oppChaseZone) {
-      return null;
-    }
-    const oppTargetPos = getZoneCenter3D("right", oppChaseZone);
-    return findOpponentIntercept(activeMatchSim, oppTargetPos);
-  }, [isPlayerShotInFlight, props.isCinematicMode, activeMatchSim, oppChaseZone]);
+  const opponentInterceptInfo = aiPadelIntercept
+    ? {
+        interceptTime: aiPadelIntercept.interceptTime,
+        interceptPos: aiPadelIntercept.interceptPos,
+      }
+    : null;
 
   const handleBallIntercepted = useCallback(
     (info: MatchInterceptInfo) => {
