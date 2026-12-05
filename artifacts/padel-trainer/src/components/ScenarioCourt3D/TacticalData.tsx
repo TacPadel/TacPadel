@@ -1072,7 +1072,7 @@ export default function TacticalData(
   const opp1Pos = useMemo(() => getZoneCenter3D("right", activeOpp1Zone), [activeOpp1Zone]);
   const opp2Pos = useMemo(() => getZoneCenter3D("right", activeOpp2Zone), [activeOpp2Zone]);
 
-  // --- 4. LIVE-INTERCEPT WÄHREND TIMER_RUNNING (INKL. SCHEIBEN-SPERRE) ---
+  // --- 4. LIVE-INTERCEPT WÄHREND TIMER_RUNNING (SCHEIBEN-SPERRE + NULL-MAGNET) ---
   const interceptCalc = useMemo<{
     info: MatchInterceptInfo | null;
     catcherId: "you" | "partner" | null;
@@ -1082,26 +1082,12 @@ export default function TacticalData(
       return { info: null, catcherId: null, interceptZone: null };
     }
 
-    const validList = props.validInterceptZones || [];
-    const hasGameLogicFilter = validList.length > 0;
-    const postGlassZones =
-      activeMatchSim.glassHits.length > 0
-        ? getPostGlassInterceptZones(activeMatchSim, "left")
-        : [];
-
     const evaluateCandidate = (char: "you" | "partner", chosenZone: string | null) => {
       if (!chosenZone) return null;
 
       const startZone = char === "you" ? runOriginsRef.current.you : runOriginsRef.current.partner;
       const startVec = getZoneCenter3D("left", startZone);
       const targetVec = getZoneCenter3D("left", chosenZone);
-      const isValidByGameLogic = hasGameLogicFilter ? validList.includes(chosenZone) : undefined;
-      const preferAfterGlass = Boolean(
-        hasBallHitGlass ||
-          (activeMatchSim.glassHits.length > 0 &&
-            postGlassZones.includes(chosenZone) &&
-            chosenZone !== props.aiTrajectory?.impactZone)
-      );
 
       const info = resolveMatchIntercept({
         sim: activeMatchSim,
@@ -1111,8 +1097,7 @@ export default function TacticalData(
         side: "left",
         currentBallTime: ballSimTimeRef.current,
         hasHitGlass: hasBallHitGlass,
-        isValidByGameLogic,
-        preferAfterGlass,
+        preferAfterGlass: hasBallHitGlass,
       });
 
       return { info, catcherId: char, interceptZone: chosenZone };
@@ -1145,8 +1130,6 @@ export default function TacticalData(
     activeMatchSim,
     props.selectedLaufZone,
     props.selectedPartnerZone,
-    props.validInterceptZones,
-    props.aiTrajectory?.impactZone,
     hasBallHitGlass,
   ]);
 
@@ -1656,7 +1639,7 @@ export default function TacticalData(
               const segColor =
                 !props.profiMode && seg.kind === "por_exit"
                   ? "#facc15"
-                  : isAfterGlassSeg && props.isTimerActive && (isPostGlassLocked || previewSim.isBajadaWindow)
+                  : !props.profiMode && isAfterGlassSeg && props.isTimerActive
                   ? "#fb923c"
                   : lineColor;
 
@@ -1664,14 +1647,16 @@ export default function TacticalData(
                 ? isAfterGlassSeg
                   ? props.profiMode
                     ? 0.65
-                    : 0.95
-                  : 0.18
+                    : 0.98
+                  : 0.15
                 : props.profiMode
                 ? isPrimary
                   ? 0.55
                   : 0.25
                 : isPrimary
                 ? 0.92
+                : isAfterGlassSeg && props.isTimerActive
+                ? 0.8
                 : 0.48;
 
               const segWidth = isPostGlassLocked
