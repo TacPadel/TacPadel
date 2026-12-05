@@ -1879,3 +1879,269 @@ export function getMatchFlightDurationMs(params: {
 
   return Math.round(sim.totalDuration * 1000);
 }
+export const SMART_AI_TACSCORE_THRESHOLD = 3000;
+
+export interface AiPadelInterceptResult {
+  isSmartReading: boolean;
+  mode: "direct" | "volley" | "overhead" | "after_glass" | "after_bounce";
+  chasingOpp: "opp1" | "opp2";
+  interceptZone: string;
+  interceptTime: number;
+  interceptPos: THREE.Vector3;
+}
+
+function courtXZToZoneId(side: "left" | "right", x: number, z: number): string {
+  const colIdx = Math.max(0, Math.min(4, Math.floor((x + 5) / 2)));
+  const row =
+    side === "left"
+      ? Math.max(1, Math.min(5, Math.floor((10 - z) / 2) + 1))
+      : Math.max(1, Math.min(5, Math.floor((z + 10) / 2) + 1));
+  return `${MATCH_ZONE_LETTERS[colIdx]}${row}`;
+}
+
+function pickOpponentForZone(
+  targetZone: string,
+  opp1Zone: string,
+  opp2Zone: string,
+  shotType?: string | null
+): "opp1" | "opp2" {
+  const sType = (shotType || "").toUpperCase();
+  const o1Row = parseInt(opp1Zone?.[1] || "2", 10);
+  const o2Row = parseInt(opp2Zone?.[1] || "2", 10);
+
+  if (sType === "AUFSCHLAG") {
+    if (o1Row === 1 && o2Row !== 1) return "opp1";
+    if (o2Row === 1 && o1Row !== 1) return "opp2";
+  }
+
+  const col = (targetZone?.[0] || "C").toUpperCase();
+  if (col === "A" || col === "B") return "opp1";
+  if (col === "D" || col === "E") return "opp2";
+
+  const targetRow = parseInt(targetZone?.[1] || "2", 10);
+  const dist1 = Math.abs(o1Row - targetRow);
+  const dist2 = Math.abs(o2Row - targetRow);
+  return dist2 < dist1 ? "opp2" : "opp1";
+}
+
+/**
+ * Berechnet, wo und wie die KI einen spielbaren Ball abfängt:
+ * - Bis 3000 TacScore: direktes Anlaufen des angeklickten Feldes (Tennis-Stil)
+ * - Über 3000 TacScore: echtes Padel-Lesen (Volley/Bandeja am Netz, Scheiben-Rebound oder Sweetspot)
+ */
+export function resolveAiPadelIntercept(params: {
+  sim?: MatchTrajectoryResult | null;
+  startZone: string;
+  targetZone: string;
+  shotType: string;
+  opp1Zone: string;
+  opp2Zone: string;
+  aiDifficulty: number;
+}): AiPadelInterceptResult | null {
+  const { startZone, targetZone, shotType, opp1Zone, opp2Zone, aiDifficulty } = params;
+
+  const sim =
+    params.sim ??
+    calculateMatchTrajectory({
+      startPos: zoneIdToCourtXZ("left", startZone, true),
+      bouncePos: zoneIdToCourtXZ("right", targetZone, false),
+      shotType,
+      outcome: "playable",
+    });
+
+  if (sim.exitedCourt) return null;
+
+  const sUpper = (shotType || "DRIVE").toUpperCase();
+  const isServe = sUpper.includes("AUFSCHLAG");
+  const isLob = sUpper.includes("LOB");
+
+  // --- AB > 3000 TACSCORE: SCHLAUES PADEL-LESEN ---
+  if (aiDifficulty > SMART_AI_TACSCORE_THRESHOLD) {
+    // 1. Luft-Abfangen am Netz (Volley / Bandeja), außer beim Aufschlag
+    if (!isServe) {
+      let bestAir: {
+        sample: TrajectorySample;
+        opp: "opp1" | "opp2";
+        zone: string;
+        score: number;
+      } | null = null;
+
+      for (const s of sim.samples) {
+        if (s.segmentKind !== "approach") continue;
+        if (s.pos.z > -0.6 || s.pos.z < -5.8) continue;
+
+        const minY = isLob ? 1.75 : 0.82;
+        const maxY = isLob ? 2.6 : 2.15;
+        if (s.pos.y < minY || s.pos.y > maxY) continue;
+
+        const sampleZone = courtXZToZoneId("right", s.pos.x, s.pos.z);
+        const candOpp = pickOpponentForZone(sampleZone, opp1Zone, opp2Zone, shotType);
+        const candZone = candOpp === "opp1" ? opp1Zone : opp2Zone;
+        const candRow = parseInt(candZone?.[1] || "1", 10);
+
+        // Nur wer bereits vorne steht (Reihe 3–5), fängt aus der Luft ab
+        if (candRow < 3) continue;
+
+        const candXZ = zoneIdToCourtXZ("right", candZone, false);
+        const dist2D = Math.hypot(s.pos.x - candXZ.x, s.pos.z - candXZ.z);
+        // Maximal ~1 Schritt Reichweite -> Schläge in die offene Lücke gehen vorbei!
+        if (dist2D > 2.05) continue;
+
+        const minReachTime = Math.max(0, (dist2D - 0.65) / 5.0);
+        if (s.time < minReachTime) continue;
+
+        const idealY = isLob ? 2.15 : 1.28;
+        const score = dist2D + Math.abs(s.pos.y - idealY) * 0.35;
+        if (!bestAir || score < bestAir.score) {
+          bestAir = { sample: s, opp: candOpp, zone: sampleZone, score };
+        }
+      }
+
+      if (bestAir) {
+        const hitPos = bestAir.sample.pos.clone();
+        hitPos.y = Math.max(0.8, Math.min(2.45, hitPos.y));
+        return {
+          isSmartReading: true,
+          mode: isLob ? "overhead" : "volley",
+          chasingOpp: bestAir.opp,
+          interceptZone: bestAir.zone,
+          interceptTime: bestAir.sample.time,
+          interceptPos: hitPos,
+        };
+      }
+    }
+
+    // 2. Scheibe lesen: Ball an sich vorbei ans Glas lassen und im freien Rebound-Feld nehmen
+    if (sim.glassHits.length > 0) {
+      const afterGlass = sim.samples.filter(
+        (s) =>
+          s.segmentKind === "after_glass" &&
+          s.pos.z < -0.45 &&
+          s.pos.y >= 0.48 &&
+          s.pos.y <= 2.25
+      );
+
+      if (afterGlass.length > 0) {
+        const withClearance = afterGlass.filter(
+          (s) => Math.abs(s.pos.z) <= 9.35 && Math.abs(s.pos.x) <= 4.35
+        );
+        const pool = withClearance.length > 0 ? withClearance : afterGlass;
+        const preferredY =
+          isLob || sUpper.includes("BAJADA") || sUpper.includes("DRIVE") || sUpper.includes("SMASH")
+            ? 1.32
+            : 0.95;
+
+        let best = pool[0];
+        let bestScore = -Infinity;
+
+        for (const s of pool) {
+          const backClearance = Math.max(0, BACK_WALL_Z - Math.abs(s.pos.z));
+          const sideClearance = Math.max(0, HALF_COURT_X - Math.abs(s.pos.x));
+          const clearanceScore = Math.min(1, Math.min(backClearance, sideClearance) / 1.35);
+          const heightScore = 1 - Math.min(1, Math.abs(s.pos.y - preferredY) / 1.1);
+          const score = heightScore * 0.62 + clearanceScore * 0.38;
+          if (score > bestScore) {
+            bestScore = score;
+            best = s;
+          }
+        }
+
+        const interceptZone = courtXZToZoneId("right", best.pos.x, best.pos.z);
+        const chasingOpp = pickOpponentForZone(interceptZone, opp1Zone, opp2Zone, shotType);
+        const hitPos = best.pos.clone();
+        hitPos.y = Math.max(0.55, Math.min(2.15, hitPos.y));
+
+        return {
+          isSmartReading: true,
+          mode: "after_glass",
+          chasingOpp,
+          interceptZone,
+          interceptTime: best.time,
+          interceptPos: hitPos,
+        };
+      }
+    }
+
+    // 3. Kein Glas-Kontakt (z. B. Chiquita, kurzer Ball, flacher Slice) -> sauber nach dem 1. Aufsprung
+    const toGlass = sim.samples.filter(
+      (s) =>
+        s.segmentKind === "to_glass" &&
+        s.pos.z < -0.45 &&
+        s.pos.y >= 0.45 &&
+        s.pos.y <= 2.15
+    );
+    if (toGlass.length > 0) {
+      const afterRise = toGlass.filter((s) => s.time >= sim.firstBounceTime + 0.08);
+      const pool = afterRise.length > 0 ? afterRise : toGlass;
+
+      let best = pool[0];
+      let bestScore = Infinity;
+      for (const s of pool) {
+        const score = Math.abs(s.pos.y - 0.95);
+        if (score < bestScore) {
+          bestScore = score;
+          best = s;
+        }
+      }
+
+      const interceptZone = courtXZToZoneId("right", best.pos.x, best.pos.z);
+      const chasingOpp = pickOpponentForZone(interceptZone, opp1Zone, opp2Zone, shotType);
+      const hitPos = best.pos.clone();
+      hitPos.y = Math.max(0.55, Math.min(2.1, hitPos.y));
+
+      return {
+        isSmartReading: true,
+        mode: "after_bounce",
+        chasingOpp,
+        interceptZone,
+        interceptTime: best.time,
+        interceptPos: hitPos,
+      };
+    }
+  }
+
+  // --- BIS 3000 TACSCORE (ODER FALLBACK): KLASSISCHES DIREKTES ANLAUFEN ---
+  const chasingOpp = pickOpponentForZone(targetZone, opp1Zone, opp2Zone, shotType);
+  const oppTargetXZ = zoneIdToCourtXZ("right", targetZone, false);
+  const racketX = oppTargetXZ.x;
+  const racketZ = Math.min(-0.6, oppTargetXZ.z + 0.45);
+
+  const postBounceSamples = sim.samples.filter(
+    (s) => s.pos.z < -0.35 && s.segmentKind !== "approach"
+  );
+  if (postBounceSamples.length === 0) return null;
+
+  const comfortableSamples = postBounceSamples.filter((s) => s.pos.y >= 0.48 && s.pos.y <= 2.15);
+  const basePool = comfortableSamples.length > 0 ? comfortableSamples : postBounceSamples;
+
+  const isDeepBackRow = Math.abs(oppTargetXZ.z) >= 8.0;
+  const afterGlassPool = basePool.filter((s) => s.segmentKind === "after_glass");
+  const searchPool =
+    isDeepBackRow && sim.glassHits.length > 0 && afterGlassPool.length > 0
+      ? afterGlassPool
+      : basePool;
+
+  let best = searchPool[0];
+  let bestScore = Infinity;
+  for (const s of searchPool) {
+    const dist2D = Math.hypot(s.pos.x - racketX, s.pos.z - racketZ);
+    const heightPenalty = Math.abs(s.pos.y - 1.05) * 0.25;
+    const score = dist2D + heightPenalty;
+    if (score < bestScore) {
+      bestScore = score;
+      best = s;
+    }
+  }
+
+  const stopPos = best.pos.clone();
+  stopPos.y = Math.max(0.55, Math.min(2.1, stopPos.y));
+
+  return {
+    isSmartReading: false,
+    mode: "direct",
+    chasingOpp,
+    interceptZone: targetZone,
+    interceptTime: best.time,
+    interceptPos: stopPos,
+  };
+}
