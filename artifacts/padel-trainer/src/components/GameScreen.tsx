@@ -60,6 +60,17 @@ import { useTranslation, formatShotName } from "../lib/i18n";
 // Kombiniert Season 1 (Priorität) + eventuelle Alt-Turniere für sicheres ID-Lookup
 const ALL_TOURNAMENTS = [...SEASON1_TOURNAMENTS, ...LEGACY_TOURNAMENTS];
 
+type BallInterceptPayload = {
+  segmentKind: "approach" | "to_glass" | "after_glass" | "por_exit";
+  hitHeight: number;
+  isBajadaWindow: boolean;
+  isAfterGlass: boolean;
+  isVolley: boolean;
+  hasGlassLock: boolean;
+  catcherId: "you" | "partner";
+  interceptZone: string;
+};
+
 const buildBoardItemsFromCourt = (
   youZone: string,
   partnerZone: string,
@@ -818,6 +829,20 @@ export default function GameScreen() {
     validInterceptZonesRef.current = validInterceptZones;
   }, [validInterceptZones]);
 
+  // --- SCHEIBEN-SPERRE & DIFFERENZIERUNG (VOR vs. NACH DER SCHEIBE) ---
+  const [hasGlassLock, setHasGlassLock] = useState<boolean>(false);
+  const hasGlassLockRef = useRef<boolean>(false);
+  const [postGlassZones, setPostGlassZones] = useState<string[]>([]);
+  const postGlassZonesRef = useRef<string[]>([]);
+  const [lastBallContactType, setLastBallContactType] = useState<
+    "before_glass" | "after_glass" | null
+  >(null);
+  const lastInterceptContextRef = useRef<{
+    isAfterGlass: boolean;
+    isVolley: boolean;
+    hitHeight: number;
+  } | null>(null);
+
   const [aiTrajectory, setAiTrajectory] = useState({
     impactZone: "B3",
     reboundZone: null as string | null,
@@ -1401,6 +1426,12 @@ export default function GameScreen() {
         setValidInterceptZones(brain.interceptZones);
         setAiTarget(brain.target);
 
+        // Scheiben-Sperre für den neuen Gegnerball sauber zurücksetzen
+        hasGlassLockRef.current = false;
+        setHasGlassLock(false);
+        postGlassZonesRef.current = [];
+        setPostGlassZones([]);
+
         const aiOutcome: MatchOutcome =
           finalAiResult === "perfect"
             ? "winner"
@@ -1675,9 +1706,9 @@ export default function GameScreen() {
   ]);
 
   const interceptResolvedRef = useRef<boolean>(false);
-  const finishInterceptRef = useRef<() => void>(() => {});
+  const finishInterceptRef = useRef<(interceptOverride?: BallInterceptPayload) => void>(() => {});
 
-  const finishInterceptPhase = () => {
+  const finishInterceptPhase = (interceptOverride?: BallInterceptPayload) => {
     if (interceptResolvedRef.current) return;
     interceptResolvedRef.current = true;
 
@@ -1744,8 +1775,29 @@ export default function GameScreen() {
       lastReplayStep.partnerAfter = interceptPartnerRun;
     }
 
-    let isYouInZone = validInterceptZonesRef.current.includes(interceptYouRun);
-    let isPartnerInZone = validInterceptZonesRef.current.includes(interceptPartnerRun);
+    // Scheiben-Sperre: Sobald der Ball die Scheibe berührt hat, zählen ausschließlich die after_glass-Zonen
+    let isYouInZone = false;
+    let isPartnerInZone = false;
+
+    if (interceptOverride) {
+      isYouInZone = interceptOverride.catcherId === "you";
+      isPartnerInZone = interceptOverride.catcherId === "partner";
+    } else {
+      const glassLockedZones =
+        postGlassZonesRef.current.length > 0
+          ? postGlassZonesRef.current
+          : aiTrajectoryRef.current.reboundZone
+          ? [aiTrajectoryRef.current.reboundZone]
+          : [];
+
+      const activeAllowedZones =
+        hasGlassLockRef.current && glassLockedZones.length > 0
+          ? glassLockedZones
+          : validInterceptZonesRef.current;
+
+      isYouInZone = activeAllowedZones.includes(interceptYouRun);
+      isPartnerInZone = activeAllowedZones.includes(interceptPartnerRun);
+    }
 
     const { serverId: currentServer, isRightCourt: currentIsRight } = getServerInfo(totalPoints);
     if (
@@ -1769,9 +1821,13 @@ export default function GameScreen() {
 
     if (status === "ok") {
       let bestHitter = hitterId;
-      if (isYouInZone && !isPartnerInZone) bestHitter = "you";
-      else if (isPartnerInZone && !isYouInZone) bestHitter = "partner";
-      else {
+      if (interceptOverride && (interceptOverride.catcherId === "you" ? isYouInZone : isPartnerInZone)) {
+        bestHitter = interceptOverride.catcherId;
+      } else if (isYouInZone && !isPartnerInZone) {
+        bestHitter = "you";
+      } else if (isPartnerInZone && !isYouInZone) {
+        bestHitter = "partner";
+      } else {
         const actualBallPos = aiTrajectoryRef.current.reboundZone || aiTargetRef.current;
         const getColIdx = (col: string) => ["A", "B", "C", "D", "E"].indexOf(col[0]);
         const getRowIdx = (pos: string) => parseInt(pos[1]);
@@ -1795,6 +1851,17 @@ export default function GameScreen() {
           else bestHitter = hitterId;
         }
       }
+
+      // Saubere Differenzierung sichern: Ball VOR oder NACH der Scheibe genommen
+      const caughtAfterGlass = interceptOverride
+        ? interceptOverride.isAfterGlass
+        : hasGlassLockRef.current;
+      lastInterceptContextRef.current = {
+        isAfterGlass: caughtAfterGlass,
+        isVolley: interceptOverride ? interceptOverride.isVolley : false,
+        hitHeight: interceptOverride ? interceptOverride.hitHeight : caughtAfterGlass ? 1.15 : 0.95,
+      };
+      setLastBallContactType(caughtAfterGlass ? "after_glass" : "before_glass");
 
       // ⚡ AGILITY-MODIFIKATOR BEIM ANLAUFEN DES BALLS
       if (staminaModeEnabled) {
@@ -1848,6 +1915,9 @@ export default function GameScreen() {
       }));
       setPhase("player_planning");
     } else {
+      lastInterceptContextRef.current = null;
+      setLastBallContactType(null);
+
       let errorResult: TurnResult = "error_net";
       let tTitle = "";
       let message = "";
@@ -1909,10 +1979,21 @@ export default function GameScreen() {
 
   finishInterceptRef.current = finishInterceptPhase;
 
-  const handleBallIntercepted = useCallback(() => {
+  const handleBallIntercepted = useCallback((info: BallInterceptPayload) => {
     if (phaseRef.current !== "timer_running") return;
-    finishInterceptRef.current();
+    finishInterceptRef.current(info);
   }, []);
+
+  const handleGlassHit = useCallback(
+    (info: { postGlassZones: string[]; wall: "back" | "side_left" | "side_right" }) => {
+      if (phaseRef.current !== "timer_running") return;
+      hasGlassLockRef.current = true;
+      setHasGlassLock(true);
+      postGlassZonesRef.current = info.postGlassZones;
+      setPostGlassZones(info.postGlassZones);
+    },
+    []
+  );
 
   useEffect(() => {
     if (phase !== "timer_running") return;
@@ -2157,8 +2238,11 @@ export default function GameScreen() {
       ball: { ...prev.ball, type: chosenShot, zone: hitFromPos },
     }));
 
+    // Wer den Ball sauber NACH der Scheibe genommen hat, spielt keinen gedrückten Halbvolley vor dem Glas
+    const tookAfterGlass = Boolean(lastInterceptContextRef.current?.isAfterGlass);
     const isDugOut = Boolean(
-      !isPlayerReturningTurn &&
+      !tookAfterGlass &&
+        !isPlayerReturningTurn &&
         aiTrajectoryRef.current.isWallHit &&
         aiTrajectoryRef.current.impactZone[1] === "1" &&
         aiTrajectoryRef.current.reboundZone &&
@@ -3011,6 +3095,12 @@ export default function GameScreen() {
     setActiveChar(defaultHitter);
     setHitterId(defaultHitter);
     setCatchStatus("ok");
+    hasGlassLockRef.current = false;
+    setHasGlassLock(false);
+    postGlassZonesRef.current = [];
+    setPostGlassZones([]);
+    lastInterceptContextRef.current = null;
+    setLastBallContactType(null);
   };
 
   const resetForNextPoint = (
@@ -3253,6 +3343,9 @@ export default function GameScreen() {
     phase === "timer_running" ||
     (phase === "player_animating" && courtState.ball.side === "right");
   const isAnimPhase = phase === "player_animating" || phase === "timer_running";
+
+  const activeRadarZones =
+    hasGlassLock && postGlassZones.length > 0 ? postGlassZones : validInterceptZones;
 
   let submitText = t("game_submit_move");
   if (!commands[hitterId].run) submitText = t("game_missing_run");
@@ -4315,7 +4408,7 @@ export default function GameScreen() {
             bestZones={activeScenario ? activeScenario.bestZones : []}
             acceptableZones={
               isRookie && isTimerPhase
-                ? validInterceptZones
+                ? activeRadarZones
                 : activeScenario
                 ? [activeScenario.laufZone]
                 : []
@@ -4344,6 +4437,7 @@ export default function GameScreen() {
             validInterceptZones={validInterceptZones}
             aiTrajectory={aiTrajectory}
             onBallIntercepted={handleBallIntercepted}
+            onGlassHit={handleGlassHit}
             onZoneClick={(id) => {
               if (phase === "player_planning" && activeChar === hitterId)
                 updateCommand(activeChar, { target: id });
@@ -4417,6 +4511,30 @@ export default function GameScreen() {
                     : `(${t("game_cover_role")})`}
                 </span>
 
+                {phase === "player_planning" &&
+                  courtState.ball.type !== "PREPARE_SERVE" &&
+                  lastBallContactType && (
+                    <span
+                      className={`text-[8px] font-black uppercase tracking-wider px-2 py-0.5 rounded border shrink-0 ${
+                        lastBallContactType === "after_glass"
+                          ? "bg-orange-950/60 border-orange-500/60 text-orange-300"
+                          : "bg-emerald-950/60 border-emerald-500/50 text-emerald-300"
+                      }`}
+                    >
+                      {lastBallContactType === "after_glass"
+                        ? lang === "en"
+                          ? "🪟 AFTER GLASS"
+                          : lang === "es"
+                          ? "🪟 TRAS CRISTAL"
+                          : "🪟 NACH SCHEIBE"
+                        : lang === "en"
+                        ? "⚡ BEFORE GLASS"
+                        : lang === "es"
+                        ? "⚡ ANTES CRISTAL"
+                        : "⚡ VOR SCHEIBE"}
+                    </span>
+                  )}
+
                 <span className="hidden sm:inline-block text-[8px] font-black uppercase tracking-wider px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-400">
                   🎾 {activeLoadout.racket.name} • ⚡{" "}
                   {focusShotType ? formatShotName(focusShotType, lang) : activeLoadout.shot.badge}
@@ -4430,14 +4548,26 @@ export default function GameScreen() {
               </div>
             </div>
 
-            {/* 🟢 ROOKIE-HILFE 3: Abfang-Radar-Tipp während der Ball fliegt */}
-            {isRookie && isTimerPhase && validInterceptZones.length > 0 && (
-              <div className="px-2.5 py-1 rounded-lg bg-emerald-950/50 border border-emerald-500/40 text-emerald-300 text-[9px] font-black uppercase tracking-wider text-center animate-pulse">
-                {lang === "en"
-                  ? `🎯 Coach Radar: Move ${activeChar === "you" ? playerName : partnerName} to zone ${validInterceptZones.slice(0, 2).join(" or ")}!`
+            {/* 🟢 ROOKIE-HILFE 3: Abfang-Radar-Tipp während der Ball fliegt (schaltet nach Scheibenkontakt live um) */}
+            {isRookie && isTimerPhase && activeRadarZones.length > 0 && (
+              <div
+                className={`px-2.5 py-1 rounded-lg border text-[9px] font-black uppercase tracking-wider text-center animate-pulse ${
+                  hasGlassLock
+                    ? "bg-orange-950/50 border-orange-500/50 text-orange-300"
+                    : "bg-emerald-950/50 border-emerald-500/40 text-emerald-300"
+                }`}
+              >
+                {hasGlassLock
+                  ? lang === "en"
+                    ? `🪟 Off the glass! Catch rebound in zone ${activeRadarZones.slice(0, 2).join(" or ")}!`
+                    : lang === "es"
+                    ? `🪟 ¡Rebote en cristal! Atrápala en zona ${activeRadarZones.slice(0, 2).join(" o ")}!`
+                    : `🪟 Scheiben-Abpraller! Fang den Ball in Zone ${activeRadarZones.slice(0, 2).join(" oder ")} ab!`
+                  : lang === "en"
+                  ? `🎯 Coach Radar: Move ${activeChar === "you" ? playerName : partnerName} to zone ${activeRadarZones.slice(0, 2).join(" or ")}!`
                   : lang === "es"
-                  ? `🎯 Radar Coach: ¡Mueve a ${activeChar === "you" ? playerName : partnerName} a la zona ${validInterceptZones.slice(0, 2).join(" o ")}!`
-                  : `🎯 Coach-Radar: Lauf mit ${activeChar === "you" ? playerName : partnerName} in Zone ${validInterceptZones.slice(0, 2).join(" oder ")}!`}
+                  ? `🎯 Radar Coach: ¡Mueve a ${activeChar === "you" ? playerName : partnerName} a la zona ${activeRadarZones.slice(0, 2).join(" o ")}!`
+                  : `🎯 Coach-Radar: Lauf mit ${activeChar === "you" ? playerName : partnerName} in Zone ${activeRadarZones.slice(0, 2).join(" oder ")}!`}
               </div>
             )}
 
