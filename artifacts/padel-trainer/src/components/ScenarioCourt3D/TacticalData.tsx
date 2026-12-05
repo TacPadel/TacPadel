@@ -16,6 +16,7 @@ import {
 } from "../../lib/loadout";
 import {
   calculateMatchTrajectory,
+  getPostGlassInterceptZones,
   resolveAiPadelIntercept,
   resolveMatchIntercept,
   sampleMatchTrajectoryAtTime,
@@ -163,6 +164,7 @@ const AnimatedBall = memo(function AnimatedBall({
   isTimerPhase,
   ballSimTimeRef,
   onIntercepted,
+  onGlassHit,
 }: {
   startPos: THREE.Vector3;
   targetPos: THREE.Vector3 | null;
@@ -179,11 +181,13 @@ const AnimatedBall = memo(function AnimatedBall({
   isTimerPhase?: boolean;
   ballSimTimeRef: React.MutableRefObject<number>;
   onIntercepted?: (info: MatchInterceptInfo) => void;
+  onGlassHit?: (wall: "back" | "side_left" | "side_right") => void;
 }) {
   const ballRef = useRef<THREE.Mesh>(null);
   const errorProgressRef = useRef(0);
   const delayTimerRef = useRef(0);
   const hasInterceptedRef = useRef(false);
+  const hasGlassHitRef = useRef(false);
 
   // Live-Refs, damit ein Laufziel-Klick den Ballflug nicht zurücksetzt
   const interceptRef = useRef<MatchInterceptInfo | null>(interceptInfo);
@@ -192,12 +196,15 @@ const AnimatedBall = memo(function AnimatedBall({
   oppInterceptRef.current = opponentInterceptInfo;
   const onInterceptedRef = useRef(onIntercepted);
   onInterceptedRef.current = onIntercepted;
+  const onGlassHitRef = useRef(onGlassHit);
+  onGlassHitRef.current = onGlassHit;
 
   useEffect(() => {
     ballSimTimeRef.current = 0;
     errorProgressRef.current = 0;
     delayTimerRef.current = 0;
     hasInterceptedRef.current = false;
+    hasGlassHitRef.current = false;
   }, [startPos.x, startPos.z, targetPos?.x, targetPos?.z, schlagTyp, isAnimating, ballSimTimeRef]);
 
   // Sonder-Kurven für Netz- und Direkte-Wand-Fehler beibehalten
@@ -263,6 +270,7 @@ const AnimatedBall = memo(function AnimatedBall({
       errorProgressRef.current = 0;
       delayTimerRef.current = 0;
       hasInterceptedRef.current = false;
+      hasGlassHitRef.current = false;
       const restY = matchSim?.samples[0]?.pos.y ?? 1.4;
       ballRef.current.position.set(startPos.x, restY, startPos.z);
       return;
@@ -324,8 +332,13 @@ const AnimatedBall = memo(function AnimatedBall({
 
     const nextSimTime = ballSimTimeRef.current + safeDelta * timeScale;
 
-    // Dynamischer Stopp exakt am gewählten Treffpunkt (Spieler-Seite)
-    if (isTimerPhase && activeIntercept?.canIntercept && nextSimTime >= activeIntercept.interceptTime) {
+    // 2a. Früher Intercept VOR der Scheibe (Volley / direkter Block / nach 1. Aufsprung)
+    if (
+      isTimerPhase &&
+      activeIntercept?.canIntercept &&
+      !activeIntercept.isAfterGlass &&
+      nextSimTime >= activeIntercept.interceptTime
+    ) {
       ballSimTimeRef.current = activeIntercept.interceptTime;
       ballRef.current.position.copy(activeIntercept.interceptPos);
 
@@ -336,7 +349,35 @@ const AnimatedBall = memo(function AnimatedBall({
       return;
     }
 
-    // Sauberer Stopp am Schläger des Gegners (nur bei spielbaren eigenen Schlägen)
+    // 2b. Scheibenkontakt erkennen -> Sperre für alle Zonen vor dem Glas auslösen
+    if (
+      isTimerPhase &&
+      !hasGlassHitRef.current &&
+      matchSim.glassHits.length > 0 &&
+      nextSimTime >= matchSim.glassHits[0].time
+    ) {
+      hasGlassHitRef.current = true;
+      onGlassHitRef.current?.(matchSim.glassHits[0].wall);
+    }
+
+    // 2c. Intercept NACH der Scheibe (auf der after_glass-Flugbahn)
+    if (
+      isTimerPhase &&
+      activeIntercept?.canIntercept &&
+      activeIntercept.isAfterGlass &&
+      nextSimTime >= activeIntercept.interceptTime
+    ) {
+      ballSimTimeRef.current = activeIntercept.interceptTime;
+      ballRef.current.position.copy(activeIntercept.interceptPos);
+
+      if (!hasInterceptedRef.current) {
+        hasInterceptedRef.current = true;
+        onInterceptedRef.current?.(activeIntercept);
+      }
+      return;
+    }
+
+    // 2d. Sauberer Stopp am Schläger des Gegners (nur bei spielbaren eigenen Schlägen)
     const activeOppIntercept = oppInterceptRef.current;
     if (!isTimerPhase && activeOppIntercept && nextSimTime >= activeOppIntercept.interceptTime) {
       ballSimTimeRef.current = activeOppIntercept.interceptTime;
@@ -743,6 +784,7 @@ export default function TacticalData(
   const { t } = useTranslation();
 
   const [introBallReady, setIntroBallReady] = useState<boolean>(() => !props.isIntroLineup);
+  const [hasBallHitGlass, setHasBallHitGlass] = useState<boolean>(false);
   const ballSimTimeRef = useRef<number>(0);
 
   useEffect(() => {
@@ -918,6 +960,17 @@ export default function TacticalData(
     [props.hasSubmitted, props.selectedZone, ballTargetSide]
   );
 
+  useEffect(() => {
+    setHasBallHitGlass(false);
+  }, [
+    props.isTimerActive,
+    ballStartPos.x,
+    ballStartPos.z,
+    ballTargetPos?.x,
+    ballTargetPos?.z,
+    props.positions.ball.type,
+  ]);
+
   const activeMatchSim = useMemo(() => {
     if (!ballTargetPos) return null;
     return calculateMatchTrajectory({
@@ -1019,63 +1072,82 @@ export default function TacticalData(
   const opp1Pos = useMemo(() => getZoneCenter3D("right", activeOpp1Zone), [activeOpp1Zone]);
   const opp2Pos = useMemo(() => getZoneCenter3D("right", activeOpp2Zone), [activeOpp2Zone]);
 
-  // --- 4. LIVE-INTERCEPT WÄHREND TIMER_RUNNING (VOLLE LAUFGESCHWINDIGKEIT BLEIBT ERHALTEN) ---
-  const interceptInfo = useMemo<MatchInterceptInfo | null>(() => {
-    if (!props.isTimerActive || !activeMatchSim) return null;
+  // --- 4. LIVE-INTERCEPT WÄHREND TIMER_RUNNING (INKL. SCHEIBEN-SPERRE) ---
+  const interceptCalc = useMemo<{
+    info: MatchInterceptInfo | null;
+    catcherId: "you" | "partner" | null;
+    interceptZone: string | null;
+  }>(() => {
+    if (!props.isTimerActive || !activeMatchSim) {
+      return { info: null, catcherId: null, interceptZone: null };
+    }
 
     const validList = props.validInterceptZones || [];
     const hasGameLogicFilter = validList.length > 0;
+    const postGlassZones =
+      activeMatchSim.glassHits.length > 0
+        ? getPostGlassInterceptZones(activeMatchSim, "left")
+        : [];
 
-    let catcher: "you" | "partner" | null = null;
-    let chosenZone: string | null = null;
+    const evaluateCandidate = (char: "you" | "partner", chosenZone: string | null) => {
+      if (!chosenZone) return null;
 
-    const youChosen = props.selectedLaufZone || null;
-    const partnerChosen = props.selectedPartnerZone || null;
+      const startZone = char === "you" ? runOriginsRef.current.you : runOriginsRef.current.partner;
+      const startVec = getZoneCenter3D("left", startZone);
+      const targetVec = getZoneCenter3D("left", chosenZone);
+      const isValidByGameLogic = hasGameLogicFilter ? validList.includes(chosenZone) : undefined;
+      const preferAfterGlass = Boolean(
+        hasBallHitGlass ||
+          (activeMatchSim.glassHits.length > 0 &&
+            postGlassZones.includes(chosenZone) &&
+            chosenZone !== props.aiTrajectory?.impactZone)
+      );
 
-    if (youChosen && (!hasGameLogicFilter || validList.includes(youChosen))) {
-      catcher = "you";
-      chosenZone = youChosen;
-    } else if (partnerChosen && (!hasGameLogicFilter || validList.includes(partnerChosen))) {
-      catcher = "partner";
-      chosenZone = partnerChosen;
-    } else if (youChosen) {
-      catcher = "you";
-      chosenZone = youChosen;
-    } else if (partnerChosen) {
-      catcher = "partner";
-      chosenZone = partnerChosen;
+      const info = resolveMatchIntercept({
+        sim: activeMatchSim,
+        playerStartPos: { x: startVec.x, z: startVec.z },
+        targetZonePos: { x: targetVec.x, z: targetVec.z },
+        targetZoneId: chosenZone,
+        side: "left",
+        currentBallTime: ballSimTimeRef.current,
+        hasHitGlass: hasBallHitGlass,
+        isValidByGameLogic,
+        preferAfterGlass,
+      });
+
+      return { info, catcherId: char, interceptZone: chosenZone };
+    };
+
+    const youCand = evaluateCandidate("you", props.selectedLaufZone || null);
+    const partnerCand = evaluateCandidate("partner", props.selectedPartnerZone || null);
+
+    const candidates = [youCand, partnerCand].filter(
+      (c): c is NonNullable<typeof c> => c !== null
+    );
+    if (candidates.length === 0) {
+      return { info: null, catcherId: null, interceptZone: null };
     }
 
-    if (!catcher || !chosenZone) return null;
+    const validCandidates = candidates.filter((c) => c.info.canIntercept);
+    if (validCandidates.length === 1) {
+      return validCandidates[0];
+    }
+    if (validCandidates.length > 1) {
+      // Wenn beide ein gültiges Feld gewählt haben: den früheren Kontakt nehmen
+      return validCandidates[0].info.interceptTime <= validCandidates[1].info.interceptTime
+        ? validCandidates[0]
+        : validCandidates[1];
+    }
 
-    const startZone = catcher === "you" ? runOriginsRef.current.you : runOriginsRef.current.partner;
-    const startVec = getZoneCenter3D("left", startZone);
-    const targetVec = getZoneCenter3D("left", chosenZone);
-    const isValidByGameLogic = hasGameLogicFilter ? validList.includes(chosenZone) : undefined;
-    const preferAfterGlass = Boolean(
-      props.aiTrajectory?.isWallHit &&
-        props.aiTrajectory?.reboundZone &&
-        chosenZone === props.aiTrajectory.reboundZone &&
-        chosenZone !== props.aiTrajectory.impactZone
-    );
-
-    return resolveMatchIntercept({
-      sim: activeMatchSim,
-      playerStartPos: { x: startVec.x, z: startVec.z },
-      targetZonePos: { x: targetVec.x, z: targetVec.z },
-      currentBallTime: ballSimTimeRef.current,
-      isValidByGameLogic,
-      preferAfterGlass,
-    });
+    return candidates[0];
   }, [
     props.isTimerActive,
     activeMatchSim,
     props.selectedLaufZone,
     props.selectedPartnerZone,
     props.validInterceptZones,
-    props.aiTrajectory?.isWallHit,
     props.aiTrajectory?.impactZone,
-    props.aiTrajectory?.reboundZone,
+    hasBallHitGlass,
   ]);
 
   const opponentInterceptInfo = aiPadelIntercept
@@ -1087,15 +1159,39 @@ export default function TacticalData(
 
   const handleBallIntercepted = useCallback(
     (info: MatchInterceptInfo) => {
+      const catcherId = interceptCalc.catcherId || "you";
+      const interceptZone =
+        interceptCalc.interceptZone ||
+        (catcherId === "you" ? props.positions.you : props.positions.partner);
+
       props.onBallIntercepted?.({
         segmentKind: info.segmentKind,
         hitHeight: info.interceptPos.y,
         isBajadaWindow: info.isBajadaWindow,
         isAfterGlass: info.isAfterGlass,
         isVolley: info.isVolley,
+        hasGlassLock: info.hasGlassLock,
+        catcherId,
+        interceptZone,
       });
     },
-    [props.onBallIntercepted]
+    [
+      interceptCalc.catcherId,
+      interceptCalc.interceptZone,
+      props.positions.you,
+      props.positions.partner,
+      props.onBallIntercepted,
+    ]
+  );
+
+  const handleGlassHit = useCallback(
+    (wall: "back" | "side_left" | "side_right") => {
+      setHasBallHitGlass(true);
+      if (!activeMatchSim) return;
+      const postGlassZones = getPostGlassInterceptZones(activeMatchSim, "left");
+      props.onGlassHit?.({ postGlassZones, wall });
+    },
+    [activeMatchSim, props.onGlassHit]
   );
 
   // --- 5. VORSCHAU-FLUGBAHN AUS DERSELBEN GLASS-PHYSIK (INKL. POR-3 / CHIQUITA-POTENZIAL) ---
@@ -1412,11 +1508,12 @@ export default function TacticalData(
           isCinematicMode={props.isCinematicMode}
           launchDelaySec={SHOT_IMPACT_DELAY_SEC}
           matchSim={activeMatchSim}
-          interceptInfo={interceptInfo}
+          interceptInfo={interceptCalc.info}
           opponentInterceptInfo={opponentInterceptInfo}
           isTimerPhase={props.isTimerActive}
           ballSimTimeRef={ballSimTimeRef}
           onIntercepted={handleBallIntercepted}
+          onGlassHit={handleGlassHit}
         />
       )}
 
@@ -1546,29 +1643,60 @@ export default function TacticalData(
           }
         }
 
+        const isPostGlassLocked = Boolean(props.isTimerActive && hasBallHitGlass);
+
         return (
-          <group key={`preview-${previewTargetZoneId}-${sType}-${lineColor}`}>
+          <group key={`preview-${previewTargetZoneId}-${sType}-${lineColor}-${isPostGlassLocked}`}>
             {previewSim.segments.map((seg, idx) => {
               if (seg.points.length < 2) return null;
               const pts = seg.points.map((p) => [p.x, p.y, p.z] as [number, number, number]);
               const isPrimary = seg.kind === "approach";
+              const isAfterGlassSeg = seg.kind === "after_glass";
+
               const segColor =
                 !props.profiMode && seg.kind === "por_exit"
                   ? "#facc15"
-                  : seg.kind === "after_glass" && previewSim.isBajadaWindow && props.isTimerActive
+                  : isAfterGlassSeg && props.isTimerActive && (isPostGlassLocked || previewSim.isBajadaWindow)
                   ? "#fb923c"
                   : lineColor;
+
+              const segOpacity = isPostGlassLocked
+                ? isAfterGlassSeg
+                  ? props.profiMode
+                    ? 0.65
+                    : 0.95
+                  : 0.18
+                : props.profiMode
+                ? isPrimary
+                  ? 0.55
+                  : 0.25
+                : isPrimary
+                ? 0.92
+                : 0.48;
+
+              const segWidth = isPostGlassLocked
+                ? isAfterGlassSeg
+                  ? 3.2
+                  : 1.5
+                : props.previewShot
+                ? isPrimary
+                  ? 3.5
+                  : 2
+                : isPrimary
+                ? 2.5
+                : 1.75;
+
               return (
                 <Line
                   key={`seg-${seg.kind}-${idx}`}
                   points={pts}
                   color={segColor}
-                  lineWidth={props.previewShot ? (isPrimary ? 3.5 : 2) : isPrimary ? 2.5 : 1.75}
+                  lineWidth={segWidth}
                   dashed
                   dashSize={0.32}
                   gapSize={0.2}
                   transparent
-                  opacity={props.profiMode ? (isPrimary ? 0.55 : 0.25) : isPrimary ? 0.92 : 0.48}
+                  opacity={segOpacity}
                 />
               );
             })}
