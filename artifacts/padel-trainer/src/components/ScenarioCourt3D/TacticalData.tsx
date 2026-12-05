@@ -146,39 +146,6 @@ function getTimerSegmentScales(sim: MatchTrajectoryResult, availableSec: number)
   };
 }
 
-/** Berechnet die exakte reale Restzeit (in Sekunden) bis zum Treffpunkt – identisch für Ball & Spieler */
-function getRemainingTimerRealSec(
-  sim: MatchTrajectoryResult,
-  currentSimTime: number,
-  targetSimTime: number,
-  availableSec: number,
-  boostActive: boolean
-): number {
-  if (targetSimTime <= currentSimTime) return 0.28;
-  const { approachScale, postBounceScale } = getTimerSegmentScales(sim, availableSec);
-
-  const effApproachScale = boostActive
-    ? Math.min(0.72, approachScale * 1.35)
-    : approachScale;
-  const effPostScale = boostActive
-    ? Math.min(1.0, postBounceScale * 1.25)
-    : postBounceScale;
-
-  const tBounce = sim.firstBounceTime;
-  let realSec = 0;
-
-  if (currentSimTime < tBounce) {
-    const segEnd = Math.min(targetSimTime, tBounce);
-    realSec += (segEnd - currentSimTime) / Math.max(0.1, effApproachScale);
-  }
-  if (targetSimTime > tBounce) {
-    const segStart = Math.max(currentSimTime, tBounce);
-    realSec += (targetSimTime - segStart) / Math.max(0.1, effPostScale);
-  }
-
-  return Math.max(0.28, realSec);
-}
-
 const AnimatedBall = memo(function AnimatedBall({
   startPos,
   targetPos,
@@ -1011,15 +978,9 @@ export default function TacticalData(
     });
   }, [ballStartPos.x, ballStartPos.z, ballTargetPos?.x, ballTargetPos?.z, props.positions.ball.type, matchOutcome]);
 
-  // --- 4. LIVE-INTERCEPT & SYNCHRONISIERTE LAUFGESCHWINDIGKEIT WÄHREND TIMER_RUNNING ---
-  const interceptCalc = useMemo(() => {
-    if (!props.isTimerActive || !activeMatchSim) {
-      return {
-        info: null as MatchInterceptInfo | null,
-        catcher: null as "you" | "partner" | null,
-        syncSpeedMps: basePlayerMoveSpeed,
-      };
-    }
+  // --- 4. LIVE-INTERCEPT WÄHREND TIMER_RUNNING (VOLLE LAUFGESCHWINDIGKEIT BLEIBT ERHALTEN) ---
+  const interceptInfo = useMemo<MatchInterceptInfo | null>(() => {
+    if (!props.isTimerActive || !activeMatchSim) return null;
 
     const validList = props.validInterceptZones || [];
     const hasGameLogicFilter = validList.length > 0;
@@ -1044,9 +1005,7 @@ export default function TacticalData(
       chosenZone = partnerChosen;
     }
 
-    if (!catcher || !chosenZone) {
-      return { info: null, catcher: null, syncSpeedMps: basePlayerMoveSpeed };
-    }
+    if (!catcher || !chosenZone) return null;
 
     const startZone = catcher === "you" ? runOriginsRef.current.you : runOriginsRef.current.partner;
     const startVec = getZoneCenter3D("left", startZone);
@@ -1059,7 +1018,7 @@ export default function TacticalData(
         chosenZone !== props.aiTrajectory.impactZone
     );
 
-    const info = resolveMatchIntercept({
+    return resolveMatchIntercept({
       sim: activeMatchSim,
       playerStartPos: { x: startVec.x, z: startVec.z },
       targetZonePos: { x: targetVec.x, z: targetVec.z },
@@ -1067,25 +1026,6 @@ export default function TacticalData(
       isValidByGameLogic,
       preferAfterGlass,
     });
-
-    // Synchronisiere Laufgeschwindigkeit exakt mit der realen Segment-Restzeit bis zum Kontakt
-    let syncSpeedMps = basePlayerMoveSpeed;
-    if (info.canIntercept) {
-      const dist = Math.hypot(targetVec.x - startVec.x, targetVec.z - startVec.z);
-      const availableSec = Math.max(0.8, (props.timerDuration || 3800) / 1000 - SHOT_IMPACT_DELAY_SEC);
-      const remainingRealSec = getRemainingTimerRealSec(
-        activeMatchSim,
-        ballSimTimeRef.current,
-        info.interceptTime,
-        availableSec,
-        true
-      );
-      if (dist > 0.1) {
-        syncSpeedMps = Math.max(2.2, Math.min(5.2, dist / remainingRealSec));
-      }
-    }
-
-    return { info, catcher, syncSpeedMps };
   }, [
     props.isTimerActive,
     activeMatchSim,
@@ -1095,18 +1035,7 @@ export default function TacticalData(
     props.aiTrajectory?.isWallHit,
     props.aiTrajectory?.impactZone,
     props.aiTrajectory?.reboundZone,
-    props.timerDuration,
-    basePlayerMoveSpeed,
   ]);
-
-  const youMoveSpeed =
-    props.isTimerActive && interceptCalc.catcher === "you"
-      ? interceptCalc.syncSpeedMps
-      : basePlayerMoveSpeed;
-  const partnerMoveSpeed =
-    props.isTimerActive && interceptCalc.catcher === "partner"
-      ? interceptCalc.syncSpeedMps
-      : basePlayerMoveSpeed;
 
   const handleBallIntercepted = useCallback(
     (info: MatchInterceptInfo) => {
@@ -1354,7 +1283,7 @@ export default function TacticalData(
         idleAction={playerIdleAction}
         shotAction={shotTrigger.hitter === "you" ? shotTrigger.action : null}
         shotTriggerKey={shotTrigger.hitter === "you" ? shotTrigger.key : 0}
-        moveSpeedMps={youMoveSpeed}
+        moveSpeedMps={basePlayerMoveSpeed}
         snapImmediate={Boolean(props.isIntroLineup)}
         onArrivedAtTarget={props.hitterId === "you" ? handleHitterArrived : undefined}
         onClick={() => props.onPlayerClick && props.onPlayerClick("you")}
@@ -1375,7 +1304,7 @@ export default function TacticalData(
         idleAction={playerIdleAction}
         shotAction={shotTrigger.hitter === "partner" ? shotTrigger.action : null}
         shotTriggerKey={shotTrigger.hitter === "partner" ? shotTrigger.key : 0}
-        moveSpeedMps={partnerMoveSpeed}
+        moveSpeedMps={basePlayerMoveSpeed}
         snapImmediate={Boolean(props.isIntroLineup)}
         onArrivedAtTarget={props.hitterId === "partner" ? handleHitterArrived : undefined}
         onClick={() => props.onPlayerClick && props.onPlayerClick("partner")}
@@ -1435,7 +1364,7 @@ export default function TacticalData(
           isCinematicMode={props.isCinematicMode}
           launchDelaySec={SHOT_IMPACT_DELAY_SEC}
           matchSim={activeMatchSim}
-          interceptInfo={interceptCalc.info}
+          interceptInfo={interceptInfo}
           isTimerPhase={props.isTimerActive}
           ballSimTimeRef={ballSimTimeRef}
           onIntercepted={handleBallIntercepted}
