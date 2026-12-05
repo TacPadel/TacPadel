@@ -438,6 +438,13 @@ export interface Props {
     isBajadaWindow: boolean;
     isAfterGlass: boolean;
     isVolley: boolean;
+    hasGlassLock: boolean;
+    catcherId: "you" | "partner";
+    interceptZone: string;
+  }) => void;
+  onGlassHit?: (info: {
+    postGlassZones: string[];
+    wall: "back" | "side_left" | "side_right";
   }) => void;
 }
 
