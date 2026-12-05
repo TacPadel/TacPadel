@@ -381,6 +381,7 @@ export interface Props {
   acceptableZones?: string[];
   onZoneClick: (id: string) => void;
   profiMode?: boolean;
+  aiDifficulty?: number;
   selectedLaufZone?: string | null;
   perfectLaufZone?: string | null;
   acceptableLaufZones?: string[];
