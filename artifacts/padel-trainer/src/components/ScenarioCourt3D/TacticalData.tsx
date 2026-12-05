@@ -146,6 +146,57 @@ function getTimerSegmentScales(sim: MatchTrajectoryResult, availableSec: number)
   };
 }
 
+/** Berechnet den exakten Stopp-Punkt des Balls vor dem zuständigen Gegner (nur bei spielbaren Bällen) */
+function findOpponentIntercept(
+  sim: MatchTrajectoryResult,
+  oppTargetPos: THREE.Vector3
+): { interceptTime: number; interceptPos: THREE.Vector3 } | null {
+  if (sim.exitedCourt) return null;
+
+  // Treffpunkt leicht vor dem Gegner (Richtung Netz / +Z, da Gegner nach +Z schaut)
+  const racketX = oppTargetPos.x;
+  const racketZ = Math.min(-0.6, oppTargetPos.z + 0.45);
+
+  const postBounceSamples = sim.samples.filter(
+    (s) => s.pos.z < -0.35 && s.segmentKind !== "approach"
+  );
+  if (postBounceSamples.length === 0) return null;
+
+  const comfortableSamples = postBounceSamples.filter(
+    (s) => s.pos.y >= 0.48 && s.pos.y <= 2.15
+  );
+  const basePool = comfortableSamples.length > 0 ? comfortableSamples : postBounceSamples;
+
+  // Bei tiefen Bällen in Reihe 1 mit Scheiben-Kontakt erst nach der Scheibe abfangen
+  const isDeepBackRow = Math.abs(oppTargetPos.z) >= 8.0;
+  const afterGlassPool = basePool.filter((s) => s.segmentKind === "after_glass");
+  const searchPool =
+    isDeepBackRow && sim.glassHits.length > 0 && afterGlassPool.length > 0
+      ? afterGlassPool
+      : basePool;
+
+  let best = searchPool[0];
+  let bestScore = Infinity;
+
+  for (const s of searchPool) {
+    const dist2D = Math.hypot(s.pos.x - racketX, s.pos.z - racketZ);
+    const heightPenalty = Math.abs(s.pos.y - 1.05) * 0.25;
+    const score = dist2D + heightPenalty;
+    if (score < bestScore) {
+      bestScore = score;
+      best = s;
+    }
+  }
+
+  const stopPos = best.pos.clone();
+  stopPos.y = Math.max(0.55, Math.min(2.1, stopPos.y));
+
+  return {
+    interceptTime: best.time,
+    interceptPos: stopPos,
+  };
+}
+
 const AnimatedBall = memo(function AnimatedBall({
   startPos,
   targetPos,
@@ -158,6 +209,7 @@ const AnimatedBall = memo(function AnimatedBall({
   launchDelaySec = 0,
   matchSim,
   interceptInfo,
+  opponentInterceptInfo,
   isTimerPhase,
   ballSimTimeRef,
   onIntercepted,
@@ -173,6 +225,7 @@ const AnimatedBall = memo(function AnimatedBall({
   launchDelaySec?: number;
   matchSim: MatchTrajectoryResult | null;
   interceptInfo: MatchInterceptInfo | null;
+  opponentInterceptInfo?: { interceptTime: number; interceptPos: THREE.Vector3 } | null;
   isTimerPhase?: boolean;
   ballSimTimeRef: React.MutableRefObject<number>;
   onIntercepted?: (info: MatchInterceptInfo) => void;
@@ -185,6 +238,8 @@ const AnimatedBall = memo(function AnimatedBall({
   // Live-Refs, damit ein Laufziel-Klick den Ballflug nicht zurücksetzt
   const interceptRef = useRef<MatchInterceptInfo | null>(interceptInfo);
   interceptRef.current = interceptInfo;
+  const oppInterceptRef = useRef(opponentInterceptInfo);
+  oppInterceptRef.current = opponentInterceptInfo;
   const onInterceptedRef = useRef(onIntercepted);
   onInterceptedRef.current = onIntercepted;
 
@@ -319,7 +374,7 @@ const AnimatedBall = memo(function AnimatedBall({
 
     const nextSimTime = ballSimTimeRef.current + safeDelta * timeScale;
 
-    // Dynamischer Stopp exakt am gewählten Treffpunkt (Volley / Vor Scheibe / Nach Scheibe / Bajada)
+    // Dynamischer Stopp exakt am gewählten Treffpunkt (Spieler-Seite)
     if (isTimerPhase && activeIntercept?.canIntercept && nextSimTime >= activeIntercept.interceptTime) {
       ballSimTimeRef.current = activeIntercept.interceptTime;
       ballRef.current.position.copy(activeIntercept.interceptPos);
@@ -328,6 +383,14 @@ const AnimatedBall = memo(function AnimatedBall({
         hasInterceptedRef.current = true;
         onInterceptedRef.current?.(activeIntercept);
       }
+      return;
+    }
+
+    // Sauberer Stopp am Schläger des Gegners (nur bei spielbaren eigenen Schlägen)
+    const activeOppIntercept = oppInterceptRef.current;
+    if (!isTimerPhase && activeOppIntercept && nextSimTime >= activeOppIntercept.interceptTime) {
+      ballSimTimeRef.current = activeOppIntercept.interceptTime;
+      ballRef.current.position.copy(activeOppIntercept.interceptPos);
       return;
     }
 
@@ -1037,6 +1100,15 @@ export default function TacticalData(
     props.aiTrajectory?.reboundZone,
   ]);
 
+  // --- 4b. BALL-STOPP BEIM GEGNER (NUR BEI SPIELBAREN EIGENEN SCHLÄGEN) ---
+  const opponentInterceptInfo = useMemo(() => {
+    if (!isPlayerShotInFlight || props.isCinematicMode || !activeMatchSim || !oppChaseZone) {
+      return null;
+    }
+    const oppTargetPos = getZoneCenter3D("right", oppChaseZone);
+    return findOpponentIntercept(activeMatchSim, oppTargetPos);
+  }, [isPlayerShotInFlight, props.isCinematicMode, activeMatchSim, oppChaseZone]);
+
   const handleBallIntercepted = useCallback(
     (info: MatchInterceptInfo) => {
       props.onBallIntercepted?.({
@@ -1365,6 +1437,7 @@ export default function TacticalData(
           launchDelaySec={SHOT_IMPACT_DELAY_SEC}
           matchSim={activeMatchSim}
           interceptInfo={interceptInfo}
+          opponentInterceptInfo={opponentInterceptInfo}
           isTimerPhase={props.isTimerActive}
           ballSimTimeRef={ballSimTimeRef}
           onIntercepted={handleBallIntercepted}
