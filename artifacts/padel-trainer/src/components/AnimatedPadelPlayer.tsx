@@ -181,7 +181,7 @@ const IDLE_POSE: BonePoseSpec = {
   },
 };
 
-// --- LOCKERER STAND (FÜR INTRO-AUFSTELLUNG AM NETZ: AUFRECHT, ARME & SCHLÄGER LOCKER SEITLICH) ---
+// --- LOCKERER STAND (FÜR INTRO-AUFSTELLUNG: ARME LEICHT SEITLICH, SCHLÄGER SCHRÄG NACH INNEN) ---
 const RELAXED_POSE: BonePoseSpec = {
   hipsY: -0.01,
   bones: {
@@ -197,20 +197,20 @@ const RELAXED_POSE: BonePoseSpec = {
     RightUpLeg: [-5, -3, -4],
     RightLeg: [10, 0, 0],
     RightFoot: [-5, 0, 0],
-    RightArm: [-8, 12, 26],
-    RightForeArm: [-12, 14, -8],
-    RightHand: [10, 0, 8],
-    LeftArm: [-6, -10, -28],
-    LeftForeArm: [-12, -12, 8],
+    RightArm: [-14, 28, 10],
+    RightForeArm: [8, 62, -22],
+    RightHand: [10, 20, -6],
+    LeftArm: [-8, -10, -14],
+    LeftForeArm: [-8, -14, 12],
     LeftHand: [4, 0, -4],
   },
 };
 
-// --- SCHLÄGER-TRAGEPOSE WÄHREND DES LAUFENS (HÄLT DEN SCHLÄGER SEITLICH FREI) ---
+// --- SCHLÄGER-TRAGEPOSE WÄHREND DES LAUFENS (SCHLÄGER SCHRÄG NACH INNEN VOR DEM KÖRPER) ---
 const WALK_CARRY_ARM_BONES: BoneRotationMap = {
-  RightArm: [-20, 43, -2],
-  RightForeArm: [6, 18, -55],
-  RightHand: [21, -2, -4],
+  RightArm: [-24, 40, 8],
+  RightForeArm: [10, 60, -26],
+  RightHand: [14, 18, -6],
 };
 
 // --- ALLE PADEL-SCHLÄGE IM CHARAKTERRAUM ---
@@ -1547,7 +1547,7 @@ export default function AnimatedPadelPlayer({
       if (walkActionRef.current && mixerRef.current) {
         mixerRef.current.update(safeDelta * speed);
 
-        // Schläger beim Laufen sauber seitlich tragen (kein Durchschwingen durch den Bauch)
+        // Schläger beim Laufen schräg nach innen vor dem Körper tragen
         if (showRacket) {
           const carryBones: Array<"RightArm" | "RightForeArm" | "RightHand"> = [
             "RightArm",
@@ -1559,7 +1559,7 @@ export default function AnimatedPadelPlayer({
             const deg = WALK_CARRY_ARM_BONES[bKey];
             if (!bone || !deg) return;
             computeTargetBoneQuat(bKey, deg, tmpTargetQuat, false, true);
-            bone.quaternion.slerp(tmpTargetQuat, 0.78);
+            bone.quaternion.slerp(tmpTargetQuat, 0.85);
           });
 
           fingerGrip.forEach((gripQ, fKey) => {
@@ -1592,9 +1592,9 @@ export default function AnimatedPadelPlayer({
           LeftArm: [-24 - s * 28, -22, 12],
           LeftForeArm: [-42, -32, 28],
           LeftHand: [10, 0, -4],
-          RightArm: [-20 + s * 10, 43, -2],
-          RightForeArm: [6, 18, -55],
-          RightHand: [21, -2, -4],
+          RightArm: [-24 + s * 8, 40, 8],
+          RightForeArm: [10, 60, -26],
+          RightHand: [14, 18, -6],
         },
       };
       applyPose(walkPose, false, true, true, 1 - Math.exp(-safeDelta * 22));
