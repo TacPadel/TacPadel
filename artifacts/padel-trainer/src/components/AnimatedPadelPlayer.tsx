@@ -19,6 +19,9 @@ export type PlayerAction =
   | "idle"
   | "relaxed"
   | "walk"
+  | "run"
+  | "retreat_right"
+  | "retreat_left"
   | "serve"
   | "forehand"
   | "backhand"
@@ -31,7 +34,10 @@ export type PlayerAction =
   | "chiquita"
   | "block";
 
-type ShotAction = Exclude<PlayerAction, "a_pose" | "idle" | "relaxed" | "walk">;
+type ShotAction = Exclude<
+  PlayerAction,
+  "a_pose" | "idle" | "relaxed" | "walk" | "run" | "retreat_right" | "retreat_left"
+>;
 type DegVec3 = [number, number, number];
 type BoneRotationMap = Record<string, DegVec3 | undefined>;
 type RacketLoadPromise = Promise<THREE.Group>;
@@ -1075,6 +1081,7 @@ export default function AnimatedPadelPlayer({
   const racketMountRef = useRef<THREE.Group | null>(null);
   const mixerRef = useRef<THREE.AnimationMixer | null>(null);
   const walkActionRef = useRef<THREE.AnimationAction | null>(null);
+  const runActionRef = useRef<THREE.AnimationAction | null>(null);
   const walkClipTimeScaleRef = useRef<number>(1);
 
   const shotElapsedRef = useRef<number>(0);
@@ -1263,18 +1270,19 @@ export default function AnimatedPadelPlayer({
     const mixer = new THREE.AnimationMixer(clonedScene);
     mixerRef.current = mixer;
 
-    // Walking-Clip bevorzugen; bei Partnern ohne Walking-Clip auf gedrosseltes Running ausweichen
-    const exactWalkClip = animations.find((clip) => clip.name === "Walking") || null;
-    const walkClip =
-      exactWalkClip ||
-      animations.find((clip) => clip.name === "Running") ||
-      animations[0] ||
-      null;
+    // Clips sauber trennen: Walking für entspanntes Einlaufen/Shop, Running für Sprints im Match
+    const exactWalkClip = animations.find((clip) => /walk/i.test(clip.name)) || null;
+    const exactRunClip = animations.find((clip) => /run|sprint|jog/i.test(clip.name)) || null;
+
+    const walkClip = exactWalkClip || exactRunClip || animations[0] || null;
     walkActionRef.current = walkClip ? mixer.clipAction(walkClip) : null;
     walkClipTimeScaleRef.current =
       exactWalkClip && resolvedPartnerAsset.hasWalkingClip
         ? 1.15
         : WALK_FALLBACK_TIME_SCALE;
+
+    // Für "run" nur echten Running-Clip nutzen — sonst übernimmt der dynamische prozedurale Sprint
+    runActionRef.current = exactRunClip ? mixer.clipAction(exactRunClip) : null;
 
     const rightHandBone = bonesMap.get("RightHand");
     let mount: THREE.Group | null = null;
@@ -1321,6 +1329,7 @@ export default function AnimatedPadelPlayer({
       mixer.uncacheRoot(clonedScene);
       mixerRef.current = null;
       walkActionRef.current = null;
+      runActionRef.current = null;
       handAlignRef.current = { right: null, left: null };
 
       if (rightHandBone) {
@@ -1409,25 +1418,37 @@ export default function AnimatedPadelPlayer({
     }
   }, [showRacket]);
 
-  // 3. Eingebetteten "Walking"-Clip (bzw. Running-Fallback) steuern oder für prozedurale Schläge stoppen
+  // 3. Eingebettete Walk/Run-Clips sauber starten oder für prozedurale Posen/Schläge stoppen
   useEffect(() => {
     shotElapsedRef.current = 0;
     shotDoneRef.current = false;
 
     const walkAction = walkActionRef.current;
-    if (!walkAction) return;
+    const runAction = runActionRef.current;
 
     if (action === "walk") {
-      walkAction.reset();
-      walkAction.setEffectiveTimeScale(walkClipTimeScaleRef.current);
-      walkAction.setLoop(THREE.LoopRepeat, Infinity);
-      walkAction.play();
+      if (runAction && runAction !== walkAction) runAction.stop();
+      if (walkAction) {
+        walkAction.reset();
+        walkAction.setEffectiveTimeScale(walkClipTimeScaleRef.current);
+        walkAction.setLoop(THREE.LoopRepeat, Infinity);
+        walkAction.play();
+      }
+    } else if (action === "run") {
+      if (walkAction && walkAction !== runAction) walkAction.stop();
+      if (runAction) {
+        runAction.reset();
+        runAction.setEffectiveTimeScale(1.05);
+        runAction.setLoop(THREE.LoopRepeat, Infinity);
+        runAction.play();
+      }
     } else {
-      walkAction.stop();
+      if (walkAction) walkAction.stop();
+      if (runAction) runAction.stop();
     }
   }, [action, triggerKey, clonedScene]);
 
-  // 4. Render-Loop: Walking-Mixer (oder prozeduraler Laufschritt) ODER prozedurale Posen & Schläge
+  // 4. Render-Loop: Walk/Run-Mixer, prozeduraler Sprint/Seitwärts-Rückschritt ODER Schläge
   useFrame((state, delta) => {
     const safeDelta = Math.min(delta, 0.05);
     const bonesMap = bonesMapRef.current;
@@ -1512,6 +1533,28 @@ export default function AnimatedPadelPlayer({
       out.copy(qRestLocal).multiply(tmpLocalDelta);
     };
 
+    const applyRacketCarryOverlay = () => {
+      if (!showRacket) return;
+      const carryBones: Array<"RightArm" | "RightForeArm" | "RightHand"> = [
+        "RightArm",
+        "RightForeArm",
+        "RightHand",
+      ];
+      carryBones.forEach((bKey) => {
+        const bone = bonesMap.get(bKey);
+        const deg = WALK_CARRY_ARM_BONES[bKey];
+        if (!bone || !deg) return;
+        computeTargetBoneQuat(bKey, deg, tmpTargetQuat, false, true);
+        bone.quaternion.slerp(tmpTargetQuat, 0.85);
+      });
+
+      fingerGrip.forEach((gripQ, fKey) => {
+        if (!fKey.startsWith("RightHand")) return;
+        const fBone = bonesMap.get(fKey);
+        if (fBone) fBone.quaternion.copy(gripQ);
+      });
+    };
+
     const blendAlpha = 1 - Math.exp(-safeDelta * 14);
     const tClock = state.clock.elapsedTime;
 
@@ -1543,61 +1586,114 @@ export default function AnimatedPadelPlayer({
       });
     };
 
+    // --- 1. ENTSPANNTES GEHEN (Intro-Einlauf & Shop-Vorschau) ---
     if (action === "walk") {
       if (walkActionRef.current && mixerRef.current) {
         mixerRef.current.update(safeDelta * speed);
-
-        // Schläger beim Laufen schräg nach innen vor dem Körper tragen
-        if (showRacket) {
-          const carryBones: Array<"RightArm" | "RightForeArm" | "RightHand"> = [
-            "RightArm",
-            "RightForeArm",
-            "RightHand",
-          ];
-          carryBones.forEach((bKey) => {
-            const bone = bonesMap.get(bKey);
-            const deg = WALK_CARRY_ARM_BONES[bKey];
-            if (!bone || !deg) return;
-            computeTargetBoneQuat(bKey, deg, tmpTargetQuat, false, true);
-            bone.quaternion.slerp(tmpTargetQuat, 0.85);
-          });
-
-          fingerGrip.forEach((gripQ, fKey) => {
-            if (!fKey.startsWith("RightHand")) return;
-            const fBone = bonesMap.get(fKey);
-            if (fBone) fBone.quaternion.copy(gripQ);
-          });
-        }
+        applyRacketCarryOverlay();
         return;
       }
 
-      // Prozeduraler Padel-Laufschritt als Fallback, falls ein GLB keinen eigenen Walk/Run-Clip besitzt
-      const phase = tClock * 10.5 * speed;
+      const phase = tClock * 7.5 * speed;
       const s = Math.sin(phase);
       const c = Math.cos(phase);
       const walkPose: BonePoseSpec = {
-        hipsY: -0.05 + Math.abs(c) * 0.045,
+        hipsY: -0.02 + Math.abs(c) * 0.025,
         bones: {
-          Hips: [10, s * 8, 0],
-          Spine: [8, -s * 8, 0],
-          Spine1: [4, -s * 6, 0],
-          Neck: [-5, 0, 0],
-          Head: [-5, 0, 0],
-          LeftUpLeg: [-20 + s * 36, 0, 4],
-          LeftLeg: [24 + Math.max(0, -c) * 46, 0, 0],
-          LeftFoot: [-10 - s * 14, 0, 0],
-          RightUpLeg: [-20 - s * 36, 0, -4],
-          RightLeg: [24 + Math.max(0, c) * 46, 0, 0],
-          RightFoot: [-10 + s * 14, 0, 0],
-          LeftArm: [-24 - s * 28, -22, 12],
-          LeftForeArm: [-42, -32, 28],
-          LeftHand: [10, 0, -4],
-          RightArm: [-24 + s * 8, 40, 8],
+          Hips: [4, s * 6, 0],
+          Spine: [4, -s * 6, 0],
+          Spine1: [2, -s * 4, 0],
+          Neck: [-2, 0, 0],
+          Head: [-2, 0, 0],
+          LeftUpLeg: [-10 + s * 22, 0, 4],
+          LeftLeg: [14 + Math.max(0, -c) * 28, 0, 0],
+          LeftFoot: [-6 - s * 10, 0, 0],
+          RightUpLeg: [-10 - s * 22, 0, -4],
+          RightLeg: [14 + Math.max(0, c) * 28, 0, 0],
+          RightFoot: [-6 + s * 10, 0, 0],
+          LeftArm: [-12 - s * 18, -14, 10],
+          LeftForeArm: [-22, -18, 16],
+          LeftHand: [6, 0, -4],
+          RightArm: [-24 + s * 6, 40, 8],
           RightForeArm: [10, 60, -26],
           RightHand: [14, 18, -6],
         },
       };
-      applyPose(walkPose, false, true, true, 1 - Math.exp(-safeDelta * 22));
+      applyPose(walkPose, false, true, true, 1 - Math.exp(-safeDelta * 20));
+      return;
+    }
+
+    // --- 2. AKTIVES RENNEN IM BALLWECHSEL (Nutzt Running-Clip oder prozeduralen Sprint) ---
+    if (action === "run") {
+      if (runActionRef.current && mixerRef.current) {
+        mixerRef.current.update(safeDelta * speed);
+        applyRacketCarryOverlay();
+        return;
+      }
+
+      const phase = tClock * 13.0 * speed;
+      const s = Math.sin(phase);
+      const c = Math.cos(phase);
+      const runPose: BonePoseSpec = {
+        hipsY: -0.08 + Math.abs(c) * 0.065,
+        bones: {
+          Hips: [14, s * 12, 0],
+          Spine: [12, -s * 12, 0],
+          Spine1: [6, -s * 8, 0],
+          Neck: [-8, 0, 0],
+          Head: [-8, 0, 0],
+          LeftUpLeg: [-24 + s * 48, 0, 4],
+          LeftLeg: [28 + Math.max(0, -c) * 64, 0, 0],
+          LeftFoot: [-10 - s * 18, 0, 0],
+          RightUpLeg: [-24 - s * 48, 0, -4],
+          RightLeg: [28 + Math.max(0, c) * 64, 0, 0],
+          RightFoot: [-10 + s * 18, 0, 0],
+          LeftArm: [-28 - s * 42, -18, 14],
+          LeftForeArm: [-58, -32, 34],
+          LeftHand: [10, 0, -4],
+          RightArm: [-26 + s * 12, 40, 8],
+          RightForeArm: [10, 60, -26],
+          RightHand: [14, 18, -6],
+        },
+      };
+      applyPose(runPose, false, true, true, 1 - Math.exp(-safeDelta * 24));
+      return;
+    }
+
+    // --- 3. SEITWÄRTS-ZURÜCKLAUFEN IM PADEL-STIL (Blick & Oberkörper bleiben zum Netz gerichtet) ---
+    if (action === "retreat_right" || action === "retreat_left") {
+      const lookSign = action === "retreat_right" ? 1 : -1;
+      const phase = tClock * 12.0 * speed;
+      const s = Math.sin(phase);
+      const c = Math.cos(phase);
+
+      // Schneller athletischer Seitwärts-Schritt mit tiefem Schwerpunkt & Blick über die vordere Schulter
+      const spreadA = Math.max(0, s);
+      const spreadB = Math.max(0, -s);
+
+      const retreatPose: BonePoseSpec = {
+        hipsY: -0.10 + Math.abs(c) * 0.045,
+        bones: {
+          Hips: [8, lookSign * 8 + s * 6, 0],
+          Spine: [8, lookSign * 18, 0],
+          Spine1: [4, lookSign * 12, 0],
+          Neck: [-4, lookSign * 10, 0],
+          Head: [-6, lookSign * 34, 0],
+          RightUpLeg: [-24 + s * 18, 0, -10 - (lookSign > 0 ? spreadA : spreadB) * 20],
+          RightLeg: [34 + Math.max(0, c) * 34, 0, 0],
+          RightFoot: [-12, 0, 0],
+          LeftUpLeg: [-24 - s * 18, 0, 10 + (lookSign > 0 ? spreadB : spreadA) * 20],
+          LeftLeg: [34 + Math.max(0, -c) * 34, 0, 0],
+          LeftFoot: [-12, 0, 0],
+          LeftArm: [-30 - s * 12, -26, 16],
+          LeftForeArm: [-40, -34, 32],
+          LeftHand: [10, 0, -4],
+          RightArm: [-24 + s * 6, 40, 8],
+          RightForeArm: [10, 60, -26],
+          RightHand: [14, 18, -6],
+        },
+      };
+      applyPose(retreatPose, false, true, true, 1 - Math.exp(-safeDelta * 24));
       return;
     }
 
