@@ -20,6 +20,8 @@ export type PlayerAction =
   | "relaxed"
   | "walk"
   | "run"
+  | "sidestep_right"
+  | "sidestep_left"
   | "retreat_right"
   | "retreat_left"
   | "serve"
@@ -36,7 +38,15 @@ export type PlayerAction =
 
 type ShotAction = Exclude<
   PlayerAction,
-  "a_pose" | "idle" | "relaxed" | "walk" | "run" | "retreat_right" | "retreat_left"
+  | "a_pose"
+  | "idle"
+  | "relaxed"
+  | "walk"
+  | "run"
+  | "sidestep_right"
+  | "sidestep_left"
+  | "retreat_right"
+  | "retreat_left"
 >;
 type DegVec3 = [number, number, number];
 type BoneRotationMap = Record<string, DegVec3 | undefined>;
@@ -1448,7 +1458,7 @@ export default function AnimatedPadelPlayer({
     }
   }, [action, triggerKey, clonedScene]);
 
-  // 4. Render-Loop: Walk/Run-Mixer, prozeduraler Sprint/Seitwärts-Rückschritt ODER Schläge
+  // 4. Render-Loop: Walk/Run-Mixer, prozeduraler Sprint/Seitwärtsschritt/Rückzug ODER Schläge
   useFrame((state, delta) => {
     const safeDelta = Math.min(delta, 0.05);
     const bonesMap = bonesMapRef.current;
@@ -1586,7 +1596,7 @@ export default function AnimatedPadelPlayer({
       });
     };
 
-    // --- 1. ENTSPANNTES GEHEN (Intro-Einlauf & Shop-Vorschau) ---
+    // --- 1. ENTSPANNTES GEHEN (Intro-Einlauf, nach Punktgewinn & Shop-Vorschau) ---
     if (action === "walk") {
       if (walkActionRef.current && mixerRef.current) {
         mixerRef.current.update(safeDelta * speed);
@@ -1660,14 +1670,58 @@ export default function AnimatedPadelPlayer({
       return;
     }
 
-    // --- 3. SEITWÄRTS-ZURÜCKLAUFEN IM PADEL-STIL (Blick & Oberkörper bleiben zum Netz gerichtet) ---
+    // --- 3. SEITWÄRTSSCHRITT / CHASSÉ IN DER GLEICHEN REIHE (Blick & Schläger bleiben zum Netz) ---
+    if (action === "sidestep_right" || action === "sidestep_left") {
+      const movingRight = action === "sidestep_right";
+      // Positives Z lehnt den Oberkörper leicht nach rechts (-X), negatives Z nach links (+X)
+      const leanSign = movingRight ? 1 : -1;
+      const phase = tClock * 13.5 * speed;
+      const openT = (Math.sin(phase) + 1) * 0.5;
+      const openingLift = Math.max(0, Math.cos(phase));
+      const closingLift = Math.max(0, -Math.cos(phase));
+
+      const leadSpread = 8 + openT * 24;
+      const trailSpread = 5 + openT * 18;
+      const rightSpread = movingRight ? leadSpread : trailSpread;
+      const leftSpread = movingRight ? trailSpread : leadSpread;
+
+      const rightLift = movingRight ? openingLift : closingLift;
+      const leftLift = movingRight ? closingLift : openingLift;
+
+      const sidestepPose: BonePoseSpec = {
+        hipsY: -0.12 + (1 - openT) * 0.05,
+        bones: {
+          Hips: [8, leanSign * -4, leanSign * 2],
+          Spine: [10, leanSign * 4, leanSign * 4],
+          Spine1: [6, 0, leanSign * 2],
+          Spine2: [2, 0, 0],
+          Neck: [-6, 0, leanSign * -2],
+          Head: [-6, 0, leanSign * -4],
+          RightUpLeg: [-24 - rightLift * 14, 0, -rightSpread],
+          RightLeg: [40 + rightLift * 18, 0, 0],
+          RightFoot: [-14, 0, rightSpread * 0.45],
+          LeftUpLeg: [-24 - leftLift * 14, 0, leftSpread],
+          LeftLeg: [40 + leftLift * 18, 0, 0],
+          LeftFoot: [-14, 0, -leftSpread * 0.45],
+          RightArm: [-41 + openT * 3, 49, 2],
+          RightForeArm: [12, 52, -40],
+          RightHand: [18, 0, 4],
+          LeftArm: [-48 + openT * 3, -50, -6 - openT * 5],
+          LeftForeArm: [6, -54, 48],
+          LeftHand: [14, 0, -6],
+        },
+      };
+      applyPose(sidestepPose, false, true, true, 1 - Math.exp(-safeDelta * 26));
+      return;
+    }
+
+    // --- 4. SEITWÄRTS-ZURÜCKLAUFEN IM PADEL-STIL (Blick & Oberkörper bleiben zum Netz gerichtet) ---
     if (action === "retreat_right" || action === "retreat_left") {
       const lookSign = action === "retreat_right" ? 1 : -1;
       const phase = tClock * 12.0 * speed;
       const s = Math.sin(phase);
       const c = Math.cos(phase);
 
-      // Schneller athletischer Seitwärts-Schritt mit tiefem Schwerpunkt & Blick über die vordere Schulter
       const spreadA = Math.max(0, s);
       const spreadB = Math.max(0, -s);
 
