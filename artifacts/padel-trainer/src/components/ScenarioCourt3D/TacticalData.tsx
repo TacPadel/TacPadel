@@ -55,7 +55,14 @@ const LOB_RUN_RELEASE_SEC = 0.48;
 const SHOT_ANIMATION_SPEED = 2.0;
 const RUN_ANIMATION_SPEED = 1.15;
 
-type MoveMode = "none" | "walk" | "run" | "retreat_right" | "retreat_left";
+type MoveMode =
+  | "none"
+  | "walk"
+  | "run"
+  | "sidestep_right"
+  | "sidestep_left"
+  | "retreat_right"
+  | "retreat_left";
 
 function getZoneCenter3D(side: "left" | "right", zoneId: string): THREE.Vector3 {
   if (!zoneId || zoneId.length < 2) return new THREE.Vector3(0, 0, side === "left" ? 5 : -5);
@@ -592,10 +599,18 @@ const Real3DPlayer = memo(function Real3DPlayer({
         // Eigene Team-Sicht: vorwärts Richtung Netz (+), rückwärts Richtung Glaswand (-)
         const forwardDist = baseRotationY === 0 ? dz : -dz;
         const rightDist = baseRotationY === 0 ? -dx : dx;
+        const isSameRowSidestep =
+          Math.abs(forwardDist) <= 0.45 && Math.abs(rightDist) > 0.04;
         const isRetreating =
-          forwardDist < -0.25 && Math.abs(forwardDist) > Math.abs(rightDist) * 0.45;
+          !isSameRowSidestep &&
+          forwardDist < -0.45 &&
+          Math.abs(forwardDist) > Math.abs(rightDist) * 0.45;
 
-        if (isRetreating) {
+        if (isSameRowSidestep) {
+          // Seitwärtsschritt (Chassé) in derselben Reihe mit Blick zum Netz
+          nextMode = rightDist >= 0 ? "sidestep_right" : "sidestep_left";
+          desiredYaw = baseRotationY;
+        } else if (isRetreating) {
           // Seitwärts-Rückwärts absetzen (~73° vom Netz aufgedreht, Blick bleibt beim Ball)
           nextMode = rightDist >= -0.15 ? "retreat_right" : "retreat_left";
           desiredYaw =
