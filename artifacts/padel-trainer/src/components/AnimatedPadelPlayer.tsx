@@ -36,6 +36,15 @@ export type PlayerAction =
   | "chiquita"
   | "block";
 
+export interface PlayerLookOffsets {
+  spineYaw: number;
+  spinePitch: number;
+  neckYaw: number;
+  neckPitch: number;
+  headYaw: number;
+  headPitch: number;
+}
+
 type ShotAction = Exclude<
   PlayerAction,
   | "a_pose"
@@ -1039,6 +1048,7 @@ export interface AnimatedPadelPlayerProps {
   rotationY?: number;
   scale?: number;
   showRacket?: boolean;
+  lookAtRef?: React.MutableRefObject<PlayerLookOffsets | null>;
   onActionFinished?: () => void;
 }
 
@@ -1056,6 +1066,7 @@ export default function AnimatedPadelPlayer({
   rotationY = 0,
   scale = 1.15,
   showRacket = true,
+  lookAtRef,
   onActionFinished,
 }: AnimatedPadelPlayerProps) {
   const resolvedPartnerAsset = useMemo(() => {
@@ -1103,6 +1114,7 @@ export default function AnimatedPadelPlayer({
   const tmpQuatA = useMemo(() => new THREE.Quaternion(), []);
   const tmpQuatB = useMemo(() => new THREE.Quaternion(), []);
   const tmpTargetQuat = useMemo(() => new THREE.Quaternion(), []);
+  const tmpLookDeg = useMemo<DegVec3>(() => [0, 0, 0], []);
 
   const resolvedRacketAsset = useMemo(() => {
     if (racketUrl) {
@@ -1458,7 +1470,7 @@ export default function AnimatedPadelPlayer({
     }
   }, [action, triggerKey, clonedScene]);
 
-  // 4. Render-Loop: Walk/Run-Mixer, prozeduraler Sprint/Seitwärtsschritt/Rückzug ODER Schläge
+  // 4. Render-Loop: Walk/Run-Mixer, prozeduraler Sprint/Seitwärtsschritt/Rückzug ODER Schläge + dynamischer Ball-Blick
   useFrame((state, delta) => {
     const safeDelta = Math.min(delta, 0.05);
     const bonesMap = bonesMapRef.current;
@@ -1467,6 +1479,8 @@ export default function AnimatedPadelPlayer({
     const restCharInv = restCharQuatInvRef.current;
     const fingerGrip = fingerGripQuatRef.current;
     if (bonesMap.size === 0) return;
+
+    const look = lookAtRef?.current || null;
 
     const computeTargetBoneQuat = (
       key: string,
@@ -1543,6 +1557,40 @@ export default function AnimatedPadelPlayer({
       out.copy(qRestLocal).multiply(tmpLocalDelta);
     };
 
+    const getDegWithLook = (
+      key: string,
+      baseDeg: DegVec3 | undefined,
+      yawWeight: number,
+      pitchWeight: number
+    ): DegVec3 | undefined => {
+      if (!look || (yawWeight === 0 && pitchWeight === 0)) return baseDeg;
+
+      let addPitch = 0;
+      let addYaw = 0;
+      if (key === "Spine") {
+        addPitch = look.spinePitch * 0.4 * pitchWeight;
+        addYaw = look.spineYaw * 0.6 * yawWeight;
+      } else if (key === "Spine1") {
+        addPitch = look.spinePitch * 0.6 * pitchWeight;
+        addYaw = look.spineYaw * 0.4 * yawWeight;
+      } else if (key === "Neck") {
+        addPitch = look.neckPitch * pitchWeight;
+        addYaw = look.neckYaw * yawWeight;
+      } else if (key === "Head") {
+        addPitch = look.headPitch * pitchWeight;
+        addYaw = look.headYaw * yawWeight;
+      } else {
+        return baseDeg;
+      }
+
+      if (Math.abs(addPitch) < 0.05 && Math.abs(addYaw) < 0.05) return baseDeg;
+
+      tmpLookDeg[0] = (baseDeg ? baseDeg[0] : 0) + addPitch;
+      tmpLookDeg[1] = (baseDeg ? baseDeg[1] : 0) + addYaw;
+      tmpLookDeg[2] = baseDeg ? baseDeg[2] : 0;
+      return tmpLookDeg;
+    };
+
     const applyRacketCarryOverlay = () => {
       if (!showRacket) return;
       const carryBones: Array<"RightArm" | "RightForeArm" | "RightHand"> = [
@@ -1565,6 +1613,35 @@ export default function AnimatedPadelPlayer({
       });
     };
 
+    // Sanftes Kopf-/Nacken-Overlay auch während GLB-Walk/Run-Clips (ohne Akkumulation)
+    const applyMixerHeadLookOverlay = () => {
+      if (!look) return;
+      const mag =
+        Math.abs(look.neckYaw) +
+        Math.abs(look.neckPitch) +
+        Math.abs(look.headYaw) +
+        Math.abs(look.headPitch);
+      if (mag < 0.4) return;
+
+      const neckBone = bonesMap.get("Neck");
+      if (neckBone) {
+        tmpLookDeg[0] = look.neckPitch;
+        tmpLookDeg[1] = look.neckYaw;
+        tmpLookDeg[2] = 0;
+        computeTargetBoneQuat("Neck", tmpLookDeg, tmpTargetQuat, false, false);
+        neckBone.quaternion.slerp(tmpTargetQuat, 0.72);
+      }
+
+      const headBone = bonesMap.get("Head");
+      if (headBone) {
+        tmpLookDeg[0] = look.headPitch;
+        tmpLookDeg[1] = look.headYaw;
+        tmpLookDeg[2] = 0;
+        computeTargetBoneQuat("Head", tmpLookDeg, tmpTargetQuat, false, false);
+        headBone.quaternion.slerp(tmpTargetQuat, 0.78);
+      }
+    };
+
     const blendAlpha = 1 - Math.exp(-safeDelta * 14);
     const tClock = state.clock.elapsedTime;
 
@@ -1573,7 +1650,9 @@ export default function AnimatedPadelPlayer({
       breathe: false | "ready" | "relaxed",
       useGrip: boolean,
       applyHandAlign: boolean,
-      customAlpha?: number
+      customAlpha?: number,
+      lookYawWeight: number = 0,
+      lookPitchWeight: number = 0
     ) => {
       const alpha = customAlpha ?? blendAlpha;
       const hips = bonesMap.get("Hips");
@@ -1591,7 +1670,8 @@ export default function AnimatedPadelPlayer({
       }
 
       bonesMap.forEach((bone, key) => {
-        computeTargetBoneQuat(key, pose.bones[key], tmpTargetQuat, useGrip, applyHandAlign);
+        const effDeg = getDegWithLook(key, pose.bones[key], lookYawWeight, lookPitchWeight);
+        computeTargetBoneQuat(key, effDeg, tmpTargetQuat, useGrip, applyHandAlign);
         bone.quaternion.slerp(tmpTargetQuat, alpha);
       });
     };
@@ -1601,6 +1681,7 @@ export default function AnimatedPadelPlayer({
       if (walkActionRef.current && mixerRef.current) {
         mixerRef.current.update(safeDelta * speed);
         applyRacketCarryOverlay();
+        applyMixerHeadLookOverlay();
         return;
       }
 
@@ -1629,7 +1710,7 @@ export default function AnimatedPadelPlayer({
           RightHand: [14, 18, -6],
         },
       };
-      applyPose(walkPose, false, true, true, 1 - Math.exp(-safeDelta * 20));
+      applyPose(walkPose, false, true, true, 1 - Math.exp(-safeDelta * 20), 0.7, 0.7);
       return;
     }
 
@@ -1638,6 +1719,7 @@ export default function AnimatedPadelPlayer({
       if (runActionRef.current && mixerRef.current) {
         mixerRef.current.update(safeDelta * speed);
         applyRacketCarryOverlay();
+        applyMixerHeadLookOverlay();
         return;
       }
 
@@ -1666,14 +1748,13 @@ export default function AnimatedPadelPlayer({
           RightHand: [14, 18, -6],
         },
       };
-      applyPose(runPose, false, true, true, 1 - Math.exp(-safeDelta * 24));
+      applyPose(runPose, false, true, true, 1 - Math.exp(-safeDelta * 24), 0.85, 0.9);
       return;
     }
 
     // --- 3. SEITWÄRTSSCHRITT / CHASSÉ IN DER GLEICHEN REIHE (Blick & Schläger bleiben zum Netz) ---
     if (action === "sidestep_right" || action === "sidestep_left") {
       const movingRight = action === "sidestep_right";
-      // Positives Z lehnt den Oberkörper leicht nach rechts (-X), negatives Z nach links (+X)
       const leanSign = movingRight ? 1 : -1;
       const phase = tClock * 13.5 * speed;
       const openT = (Math.sin(phase) + 1) * 0.5;
@@ -1711,11 +1792,11 @@ export default function AnimatedPadelPlayer({
           LeftHand: [14, 0, -6],
         },
       };
-      applyPose(sidestepPose, false, true, true, 1 - Math.exp(-safeDelta * 26));
+      applyPose(sidestepPose, false, true, true, 1 - Math.exp(-safeDelta * 26), 1.0, 1.0);
       return;
     }
 
-    // --- 4. SEITWÄRTS-ZURÜCKLAUFEN IM PADEL-STIL (Blick & Oberkörper bleiben zum Netz gerichtet) ---
+    // --- 4. SEITWÄRTS-ZURÜCKLAUFEN IM PADEL-STIL (Blick & Oberkörper bleiben zum Netz/Ball gerichtet) ---
     if (action === "retreat_right" || action === "retreat_left") {
       const lookSign = action === "retreat_right" ? 1 : -1;
       const phase = tClock * 12.0 * speed;
@@ -1747,7 +1828,8 @@ export default function AnimatedPadelPlayer({
           RightHand: [14, 18, -6],
         },
       };
-      applyPose(retreatPose, false, true, true, 1 - Math.exp(-safeDelta * 24));
+      // Beim Zurücklaufen bleibt der Oberkörper-Winkel erhalten, der Kopf schaut aber dynamisch nach dem Ball/Lob
+      applyPose(retreatPose, false, true, true, 1 - Math.exp(-safeDelta * 24), 0.25, 1.0);
       return;
     }
 
@@ -1762,13 +1844,13 @@ export default function AnimatedPadelPlayer({
     }
 
     if (action === "idle") {
-      applyPose(IDLE_POSE, "ready", true, true);
+      applyPose(IDLE_POSE, "ready", true, true, undefined, 1.0, 1.0);
       return;
     }
 
     const shotDef = SHOT_ANIMATIONS[action];
     if (!shotDef) {
-      applyPose(IDLE_POSE, "ready", true, true);
+      applyPose(IDLE_POSE, "ready", true, true, undefined, 1.0, 1.0);
       return;
     }
 
