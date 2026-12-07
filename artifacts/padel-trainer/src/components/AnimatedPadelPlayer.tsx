@@ -17,6 +17,8 @@ import {
 export type PlayerAction =
   | "a_pose"
   | "idle"
+  | "low_ready"
+  | "overhead_ready"
   | "return_ready"
   | "serve_ready"
   | "net_ready"
@@ -52,6 +54,8 @@ type ShotAction = Exclude<
   PlayerAction,
   | "a_pose"
   | "idle"
+  | "low_ready"
+  | "overhead_ready"
   | "return_ready"
   | "serve_ready"
   | "net_ready"
@@ -212,7 +216,57 @@ const IDLE_POSE: BonePoseSpec = {
   },
 };
 
-// --- TIEFE RETURN-HOCKE (ANNEHMENDER SPIELER BEI GEGNERISCHEM AUFSCHLAG) ---
+// --- TIEFE DEFENSIV-HOCKE (CHIQUITA, SLICE-DROP AUS DER SCHEIBE, TIEFE BÄLLE < 0,88 m) ---
+const LOW_READY_POSE: BonePoseSpec = {
+  hipsY: -0.24,
+  bones: {
+    Hips: [16, -4, 0],
+    Spine: [18, -3, 0],
+    Spine1: [11, 0, 0],
+    Spine2: [5, 0, 0],
+    Neck: [-14, 3, 0],
+    Head: [-18, 4, 0],
+    LeftUpLeg: [-46, 4, 15],
+    LeftLeg: [78, 0, 0],
+    LeftFoot: [-30, 0, 0],
+    RightUpLeg: [-46, -4, -15],
+    RightLeg: [78, 0, 0],
+    RightFoot: [-30, 0, 0],
+    RightArm: [-52, 42, 10],
+    RightForeArm: [-6, 36, -20],
+    RightHand: [16, 4, 12],
+    LeftArm: [-54, -42, -10],
+    LeftForeArm: [-4, -42, 34],
+    LeftHand: [10, 0, -4],
+  },
+};
+
+// --- ÜBERKOPF- & BAJADA-VORBEREITUNG (HOHE LOBS, BAJADA-FENSTER NACH RÜCKSCHEIBE) ---
+const OVERHEAD_READY_POSE: BonePoseSpec = {
+  hipsY: -0.09,
+  bones: {
+    Hips: [5, -34, 0],
+    Spine: [4, -16, 3],
+    Spine1: [0, -10, 2],
+    Spine2: [0, 0, 0],
+    Neck: [-6, 14, 0],
+    Head: [-10, 32, 0],
+    LeftUpLeg: [-26, 4, 9],
+    LeftLeg: [44, 0, 0],
+    LeftFoot: [-16, 0, 0],
+    RightUpLeg: [-24, -6, -9],
+    RightLeg: [42, 0, 0],
+    RightFoot: [-16, 0, 0],
+    RightArm: [-68, 72, -14],
+    RightForeArm: [12, 22, -18],
+    RightHand: [16, 0, 14],
+    LeftArm: [-92, -44, 58],
+    LeftForeArm: [8, -22, 22],
+    LeftHand: [4, 0, -2],
+  },
+};
+
+// --- TIEFE RETURN-HOCKE (ANNEHMENDER SPIELER BEI AUFSCHLAG & SCHEIBEN-LESEN) ---
 const RETURN_READY_POSE: BonePoseSpec = {
   hipsY: -0.17,
   bones: {
@@ -835,19 +889,19 @@ export const SHOT_ANIMATIONS: Record<ShotAction, ShotAnimationDef> = {
       {
         at: 0.36,
         pose: {
-          hipsY: -0.16,
+          hipsY: -0.20,
           bones: {
             ...IDLE_POSE.bones,
-            Hips: [14, -26, 0],
-            Spine: [14, -14, 0],
-            Spine1: [10, -10, 0],
-            Head: [-14, 28, 0],
-            LeftUpLeg: [-42, 0, 6],
-            LeftLeg: [70, 0, 0],
-            LeftFoot: [-26, 0, 0],
-            RightUpLeg: [-42, 0, -6],
-            RightLeg: [70, 0, 0],
-            RightFoot: [-26, 0, 0],
+            Hips: [16, -26, 0],
+            Spine: [16, -14, 0],
+            Spine1: [11, -10, 0],
+            Head: [-16, 28, 0],
+            LeftUpLeg: [-44, 0, 8],
+            LeftLeg: [74, 0, 0],
+            LeftFoot: [-28, 0, 0],
+            RightUpLeg: [-44, 0, -8],
+            RightLeg: [74, 0, 0],
+            RightFoot: [-28, 0, 0],
             RightArm: [-60, 50, 10],
             RightForeArm: [-34, 7, 27],
             RightHand: [4, -4, 18],
@@ -890,19 +944,19 @@ export const SHOT_ANIMATIONS: Record<ShotAction, ShotAnimationDef> = {
       {
         at: 0.34,
         pose: {
-          hipsY: -0.15,
+          hipsY: -0.21,
           bones: {
             ...IDLE_POSE.bones,
-            Hips: [14, -20, 0],
-            Spine: [14, -12, 0],
-            Spine1: [10, -8, 0],
-            Head: [-14, 24, 0],
-            LeftUpLeg: [-38, 0, 6],
-            LeftLeg: [64, 0, 0],
-            LeftFoot: [-24, 0, 0],
-            RightUpLeg: [-38, 0, -6],
-            RightLeg: [64, 0, 0],
-            RightFoot: [-24, 0, 0],
+            Hips: [16, -20, 0],
+            Spine: [16, -12, 0],
+            Spine1: [11, -8, 0],
+            Head: [-16, 24, 0],
+            LeftUpLeg: [-44, 0, 10],
+            LeftLeg: [74, 0, 0],
+            LeftFoot: [-28, 0, 0],
+            RightUpLeg: [-44, 0, -10],
+            RightLeg: [74, 0, 0],
+            RightFoot: [-28, 0, 0],
             RightArm: [-68, 43, 28],
             RightForeArm: [-23, 22, 2],
             RightHand: [28, -10, 15],
@@ -915,19 +969,19 @@ export const SHOT_ANIMATIONS: Record<ShotAction, ShotAnimationDef> = {
       {
         at: 0.64,
         pose: {
-          hipsY: -0.12,
+          hipsY: -0.15,
           bones: {
             ...IDLE_POSE.bones,
-            Hips: [12, 8, 0],
-            Spine: [12, 8, 0],
-            Spine1: [8, 6, 0],
-            Head: [-10, -10, 0],
-            LeftUpLeg: [-32, 0, 6],
-            LeftLeg: [54, 0, 0],
-            LeftFoot: [-20, 0, 0],
-            RightUpLeg: [-32, 0, -6],
-            RightLeg: [54, 0, 0],
-            RightFoot: [-20, 0, 0],
+            Hips: [13, 8, 0],
+            Spine: [13, 8, 0],
+            Spine1: [9, 6, 0],
+            Head: [-11, -10, 0],
+            LeftUpLeg: [-36, 0, 8],
+            LeftLeg: [60, 0, 0],
+            LeftFoot: [-22, 0, 0],
+            RightUpLeg: [-36, 0, -8],
+            RightLeg: [60, 0, 0],
+            RightFoot: [-22, 0, 0],
             RightArm: [-48, 41, -27],
             RightForeArm: [-65, -40, 35],
             RightHand: [25, -20, 25],
@@ -948,17 +1002,19 @@ export const SHOT_ANIMATIONS: Record<ShotAction, ShotAnimationDef> = {
       {
         at: 0.28,
         pose: {
-          hipsY: -0.11,
+          hipsY: -0.14,
           bones: {
             ...IDLE_POSE.bones,
-            Hips: [10, -10, 0],
-            Spine: [12, -8, 0],
-            Spine1: [8, -4, 0],
-            Head: [-10, 10, 0],
-            LeftUpLeg: [-30, 0, 8],
-            LeftLeg: [50, 0, 0],
-            RightUpLeg: [-30, 0, -8],
-            RightLeg: [50, 0, 0],
+            Hips: [11, -10, 0],
+            Spine: [13, -8, 0],
+            Spine1: [9, -4, 0],
+            Head: [-11, 10, 0],
+            LeftUpLeg: [-34, 0, 10],
+            LeftLeg: [58, 0, 0],
+            LeftFoot: [-22, 0, 0],
+            RightUpLeg: [-34, 0, -10],
+            RightLeg: [58, 0, 0],
+            RightFoot: [-22, 0, 0],
             RightArm: [-35, 95, -14],
             RightForeArm: [35, -41, -55],
             RightHand: [30, -6, 1],
@@ -971,17 +1027,19 @@ export const SHOT_ANIMATIONS: Record<ShotAction, ShotAnimationDef> = {
       {
         at: 0.58,
         pose: {
-          hipsY: -0.12,
+          hipsY: -0.15,
           bones: {
             ...IDLE_POSE.bones,
-            Hips: [12, 2, 0],
-            Spine: [12, 2, 0],
-            Spine1: [8, 2, 0],
-            Head: [-10, -2, 0],
-            LeftUpLeg: [-32, 0, 8],
-            LeftLeg: [54, 0, 0],
-            RightUpLeg: [-32, 0, -8],
-            RightLeg: [54, 0, 0],
+            Hips: [13, 2, 0],
+            Spine: [13, 2, 0],
+            Spine1: [9, 2, 0],
+            Head: [-11, -2, 0],
+            LeftUpLeg: [-36, 0, 10],
+            LeftLeg: [62, 0, 0],
+            LeftFoot: [-24, 0, 0],
+            RightUpLeg: [-36, 0, -10],
+            RightLeg: [62, 0, 0],
+            RightFoot: [-24, 0, 0],
             RightArm: [-41, 83, -9],
             RightForeArm: [35, -61, -55],
             RightHand: [30, 0, -20],
@@ -1130,6 +1188,8 @@ export interface AnimatedPadelPlayerProps {
   scale?: number;
   showRacket?: boolean;
   idlePhaseOffset?: number;
+  /** Reale Treffpunkthöhe aus glassPhysics (m): unter 0,95 m gehen Spieler beim Schlag extra in die Hocke */
+  targetHitHeight?: number | null;
   lookAtRef?: React.MutableRefObject<PlayerLookOffsets | null>;
   onActionFinished?: () => void;
 }
@@ -1149,6 +1209,7 @@ export default function AnimatedPadelPlayer({
   scale = 1.15,
   showRacket = true,
   idlePhaseOffset = 0,
+  targetHitHeight = null,
   lookAtRef,
   onActionFinished,
 }: AnimatedPadelPlayerProps) {
@@ -1198,6 +1259,8 @@ export default function AnimatedPadelPlayer({
   const tmpQuatB = useMemo(() => new THREE.Quaternion(), []);
   const tmpTargetQuat = useMemo(() => new THREE.Quaternion(), []);
   const tmpModDeg = useMemo<DegVec3>(() => [0, 0, 0], []);
+  const tmpShotDegA = useMemo<DegVec3>(() => [0, 0, 0], []);
+  const tmpShotDegB = useMemo<DegVec3>(() => [0, 0, 0], []);
 
   const resolvedRacketAsset = useMemo(() => {
     if (racketUrl) {
@@ -1240,8 +1303,6 @@ export default function AnimatedPadelPlayer({
       }
     });
 
-    // Automatische Hand-Roll-Erkennung: gleicht Modelle mit rückwärts gerichteten Handflächen (Partner 1–4)
-    // auf Leos Referenz-Bind-Pose (Handfläche +Z nach vorne) ab, ohne Leo zu verändern.
     const invRootMat = clonedScene.matrixWorld.clone().invert();
     const getPosChar = (bone: THREE.Bone) =>
       new THREE.Vector3().setFromMatrixPosition(bone.matrixWorld).applyMatrix4(invRootMat);
@@ -1372,7 +1433,6 @@ export default function AnimatedPadelPlayer({
     const mixer = new THREE.AnimationMixer(clonedScene);
     mixerRef.current = mixer;
 
-    // Clips sauber trennen: Walking für entspanntes Einlaufen/Shop, Running für Sprints im Match
     const exactWalkClip = animations.find((clip) => /walk/i.test(clip.name)) || null;
     const exactRunClip = animations.find((clip) => /run|sprint|jog/i.test(clip.name)) || null;
 
@@ -1690,7 +1750,15 @@ export default function AnimatedPadelPlayer({
     const tClock = state.clock.elapsedTime;
     const tPersonal = tClock + idlePhaseOffset;
 
-    type BreatheMode = false | "ready" | "return_ready" | "serve_ready" | "net_ready" | "relaxed";
+    type BreatheMode =
+      | false
+      | "ready"
+      | "low_ready"
+      | "overhead_ready"
+      | "return_ready"
+      | "serve_ready"
+      | "net_ready"
+      | "relaxed";
 
     const applyPose = (
       pose: BonePoseSpec,
@@ -1704,8 +1772,8 @@ export default function AnimatedPadelPlayer({
       const alpha = customAlpha ?? blendAlpha;
 
       // Physikalisch korrektes Knie-Federn ohne Wippen: Füße bleiben flach & fest auf dem Court
-      let dip = 0; // positiv = minimal tiefer in die Knie
-      let microReady = 0; // ganz feines Oberkörper-/Schläger-Atmen
+      let dip = 0;
+      let microReady = 0;
       let hipBobY = 0;
       let kneeAmp = 0;
 
@@ -1714,6 +1782,17 @@ export default function AnimatedPadelPlayer({
         microReady = Math.sin(tPersonal * 1.3);
         kneeAmp = 0.85;
         hipBobY = -dip * 0.011 * kneeAmp;
+      } else if (breathe === "low_ready") {
+        // Tiefe, gespannte Defensiv-Hocke: straffes kurzes Federn, Schwerpunkt bleibt tief
+        dip = Math.sin(tPersonal * 3.1);
+        microReady = Math.sin(tPersonal * 1.55);
+        kneeAmp = 0.70;
+        hipBobY = -dip * 0.008 * kneeAmp;
+      } else if (breathe === "overhead_ready") {
+        dip = Math.sin(tPersonal * 2.8);
+        microReady = Math.sin(tPersonal * 1.4);
+        kneeAmp = 0.75;
+        hipBobY = -dip * 0.009 * kneeAmp;
       } else if (breathe === "return_ready") {
         dip = Math.sin(tPersonal * 3.4);
         microReady = Math.sin(tPersonal * 1.7);
@@ -1746,7 +1825,11 @@ export default function AnimatedPadelPlayer({
       }
 
       const isDynamicStance =
-        breathe === "ready" || breathe === "return_ready" || breathe === "net_ready";
+        breathe === "ready" ||
+        breathe === "low_ready" ||
+        breathe === "overhead_ready" ||
+        breathe === "return_ready" ||
+        breathe === "net_ready";
 
       bonesMap.forEach((bone, key) => {
         const baseDeg = pose.bones[key];
@@ -1755,7 +1838,6 @@ export default function AnimatedPadelPlayer({
         let addZ = 0;
 
         if (isDynamicStance) {
-          // Wenn dip > 0 (Hüfte sinkt): Oberschenkel -2°, Knie +4°, Sprunggelenk -2° -> Fußsohle bleibt 100 % stabil am Boden
           if (key === "LeftUpLeg" || key === "RightUpLeg") {
             addX += -dip * 2.0 * kneeAmp;
           } else if (key === "LeftLeg" || key === "RightLeg") {
@@ -1974,6 +2056,16 @@ export default function AnimatedPadelPlayer({
       return;
     }
 
+    if (action === "low_ready") {
+      applyPose(LOW_READY_POSE, "low_ready", true, true, undefined, 1.0, 1.0);
+      return;
+    }
+
+    if (action === "overhead_ready") {
+      applyPose(OVERHEAD_READY_POSE, "overhead_ready", true, true, undefined, 0.35, 0.9);
+      return;
+    }
+
     if (action === "return_ready") {
       applyPose(RETURN_READY_POSE, "return_ready", true, true, undefined, 1.0, 1.0);
       return;
@@ -2023,24 +2115,73 @@ export default function AnimatedPadelPlayer({
     const rawT = THREE.MathUtils.clamp((progress - prevFrame.at) / segSpan, 0, 1);
     const smoothT = rawT * rawT * (3 - 2 * rawT);
 
+    // Dynamische Extra-Hocke bei tiefen Bällen aus glassPhysics (z. B. Slice-Drop / Chiquita / tiefer Volley)
+    const isLowAdaptableShot =
+      action === "forehand" ||
+      action === "backhand" ||
+      action === "volley" ||
+      action === "block" ||
+      action === "lob" ||
+      action === "chiquita";
+    const lowRaw =
+      isLowAdaptableShot && targetHitHeight != null && targetHitHeight < 0.95
+        ? THREE.MathUtils.clamp((0.95 - targetHitHeight) / 0.5, 0, 1)
+        : 0;
+    const lowEnvelope = lowRaw > 0 ? lowRaw * Math.sin(progress * Math.PI) : 0;
+
     const fastBlend = 1 - Math.exp(-safeDelta * 26);
     const hips = bonesMap.get("Hips");
     if (hips) {
       const restHips = restHipsPosRef.current;
-      const yA = restHips.y + (prevFrame.pose.hipsY ?? 0);
-      const yB = restHips.y + (nextFrame.pose.hipsY ?? 0);
+      const yA = prevFrame.pose.hipsY ?? 0;
+      const yB = nextFrame.pose.hipsY ?? 0;
+      const extraHipsDrop = -lowEnvelope * 0.11;
+      const finalHipsOffsetY = Math.max(-0.27, THREE.MathUtils.lerp(yA, yB, smoothT) + extraHipsDrop);
+
       hips.position.x = THREE.MathUtils.lerp(hips.position.x, restHips.x, fastBlend);
-      hips.position.y = THREE.MathUtils.lerp(
-        hips.position.y,
-        THREE.MathUtils.lerp(yA, yB, smoothT),
-        fastBlend
-      );
+      hips.position.y = THREE.MathUtils.lerp(hips.position.y, restHips.y + finalHipsOffsetY, fastBlend);
       hips.position.z = THREE.MathUtils.lerp(hips.position.z, restHips.z, fastBlend);
     }
 
+    const addLowCrouchOffset = (
+      key: string,
+      baseDeg: DegVec3 | undefined,
+      outDeg: DegVec3
+    ): DegVec3 | undefined => {
+      if (lowEnvelope <= 0.01) return baseDeg;
+      let addX = 0;
+      let addZ = 0;
+      if (key === "LeftUpLeg") {
+        addX = -14 * lowEnvelope;
+        addZ = 5 * lowEnvelope;
+      } else if (key === "RightUpLeg") {
+        addX = -14 * lowEnvelope;
+        addZ = -5 * lowEnvelope;
+      } else if (key === "LeftLeg" || key === "RightLeg") {
+        addX = 28 * lowEnvelope;
+      } else if (key === "LeftFoot" || key === "RightFoot") {
+        addX = -14 * lowEnvelope;
+      } else if (key === "Spine") {
+        addX = 6 * lowEnvelope;
+      } else if (key === "Head") {
+        addX = -5 * lowEnvelope;
+      } else if (key === "RightArm") {
+        addX = -7 * lowEnvelope;
+      } else {
+        return baseDeg;
+      }
+
+      outDeg[0] = (baseDeg ? baseDeg[0] : 0) + addX;
+      outDeg[1] = baseDeg ? baseDeg[1] : 0;
+      outDeg[2] = (baseDeg ? baseDeg[2] : 0) + addZ;
+      return outDeg;
+    };
+
     bonesMap.forEach((bone, key) => {
-      computeTargetBoneQuat(key, prevFrame.pose.bones[key], tmpQuatA, true, true);
-      computeTargetBoneQuat(key, nextFrame.pose.bones[key], tmpQuatB, true, true);
+      const degA = addLowCrouchOffset(key, prevFrame.pose.bones[key], tmpShotDegA);
+      const degB = addLowCrouchOffset(key, nextFrame.pose.bones[key], tmpShotDegB);
+      computeTargetBoneQuat(key, degA, tmpQuatA, true, true);
+      computeTargetBoneQuat(key, degB, tmpQuatB, true, true);
       tmpTargetQuat.copy(tmpQuatA).slerp(tmpQuatB, smoothT);
       bone.quaternion.slerp(tmpTargetQuat, fastBlend);
     });
