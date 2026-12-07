@@ -61,7 +61,14 @@ const LOB_RUN_RELEASE_SEC = 0.48;
 const SHOT_ANIMATION_SPEED = 2.0;
 const RUN_ANIMATION_SPEED = 1.15;
 
-type IdleStanceAction = "idle" | "return_ready" | "serve_ready" | "net_ready" | "relaxed";
+type IdleStanceAction =
+  | "idle"
+  | "low_ready"
+  | "overhead_ready"
+  | "return_ready"
+  | "serve_ready"
+  | "net_ready"
+  | "relaxed";
 
 type MoveMode =
   | "none"
@@ -494,6 +501,7 @@ const Real3DPlayer = memo(function Real3DPlayer({
   isCalmWalk = false,
   shotAction,
   shotTriggerKey = 0,
+  shotHitHeight = null,
   moveDelaySec = 0,
   moveSpeedMps = COURT_RUN_SPEED_MPS,
   snapImmediate = false,
@@ -519,6 +527,7 @@ const Real3DPlayer = memo(function Real3DPlayer({
   isCalmWalk?: boolean;
   shotAction?: PlayerAction | null;
   shotTriggerKey?: number;
+  shotHitHeight?: number | null;
   moveDelaySec?: number;
   moveSpeedMps?: number;
   snapImmediate?: boolean;
@@ -758,9 +767,10 @@ const Real3DPlayer = memo(function Real3DPlayer({
       updateMoveMode("none");
 
       // Differenzierte Körper-Ausrichtung im Stand je nach Stance & Ballzone:
-      if (idleAction === "serve_ready") {
+      if (idleAction === "serve_ready" || idleAction === "overhead_ready") {
+        // Eigene seitliche Hüft-Vorspannung in der Pose -> nur leicht zum Ziel nachführen
         const relYaw = canTrackTarget && ballFwd > 0.3 ? Math.atan2(ballLeft, ballFwd) : 0;
-        desiredYaw = baseRotationY + THREE.MathUtils.clamp(relYaw * 0.18, -0.2, 0.2);
+        desiredYaw = baseRotationY + THREE.MathUtils.clamp(relYaw * 0.18, -0.22, 0.22);
       } else if (canTrackTarget && ballHorizDist > 0.35) {
         const relYaw = Math.atan2(ballLeft, ballFwd);
         if (ballFwd >= 0.6) {
@@ -800,8 +810,14 @@ const Real3DPlayer = memo(function Real3DPlayer({
       }
       const localYawDeg = THREE.MathUtils.radToDeg(localYawRad);
 
+      const eyeHeight =
+        idleAction === "low_ready"
+          ? PLAYER_EYE_HEIGHT_M - 0.22
+          : idleAction === "return_ready"
+          ? PLAYER_EYE_HEIGHT_M - 0.14
+          : PLAYER_EYE_HEIGHT_M;
       const elevDeg = THREE.MathUtils.radToDeg(
-        Math.atan2(toBallY - PLAYER_EYE_HEIGHT_M, Math.max(1.25, ballHorizDist))
+        Math.atan2(toBallY - eyeHeight, Math.max(1.25, ballHorizDist))
       );
       const rawPitchDeg = -elevDeg;
 
@@ -933,6 +949,7 @@ const Real3DPlayer = memo(function Real3DPlayer({
                 scale={COURT_PLAYER_SCALE}
                 showRacket
                 idlePhaseOffset={idlePhaseOffset}
+                targetHitHeight={activeShot ? shotHitHeight : null}
                 lookAtRef={lookAtRef}
                 onActionFinished={() => {
                   activeShotRef.current = null;
@@ -955,6 +972,7 @@ const Real3DPlayer = memo(function Real3DPlayer({
               scale={COURT_PLAYER_SCALE}
               showRacket
               idlePhaseOffset={idlePhaseOffset}
+              targetHitHeight={activeShot ? shotHitHeight : null}
               lookAtRef={lookAtRef}
               onActionFinished={() => {
                 activeShotRef.current = null;
@@ -1023,6 +1041,14 @@ export default function TacticalData(
   const ballSimTimeRef = useRef<number>(0);
   const ballWorldPosRef = useRef<THREE.Vector3>(new THREE.Vector3(0, 1.4, 0));
 
+  // Speichert die letzte reale Ball-Treffpunkthöhe aus glassPhysics (für tiefe Schlag-Hocke im Folgezug)
+  const lastInterceptRef = useRef<{
+    playerId: "you" | "partner" | "opp1" | "opp2" | null;
+    hitHeight: number | null;
+    isBajadaWindow: boolean;
+    isAfterGlass: boolean;
+  }>({ playerId: null, hitHeight: null, isBajadaWindow: false, isAfterGlass: false });
+
   const postPointWalkRef = useRef<boolean>(false);
   const serveAlreadyPlayedRef = useRef<boolean>(false);
   const lastScoreRef = useRef<{
@@ -1077,8 +1103,9 @@ export default function TacticalData(
   const [shotTrigger, setShotTrigger] = useState<{
     hitter: "you" | "partner" | "opp1" | "opp2" | null;
     action: PlayerAction | null;
+    hitHeight: number | null;
     key: number;
-  }>({ hitter: null, action: null, key: 0 });
+  }>({ hitter: null, action: null, hitHeight: null, key: 0 });
 
   useEffect(() => {
     const wasSubmitted = prevSubmittedRef.current;
@@ -1087,13 +1114,20 @@ export default function TacticalData(
     if (!wasSubmitted && props.hasSubmitted) {
       const rawShot = props.positions.ball.type || props.previewShot || "DRIVE";
       const mappedAction = mapShotTypeToPlayerAction(rawShot);
+      const cachedHit =
+        lastInterceptRef.current.playerId === props.hitterId
+          ? lastInterceptRef.current.hitHeight
+          : null;
       setShotTrigger((prev) => ({
         hitter: props.hitterId,
         action: mappedAction,
+        hitHeight: cachedHit,
         key: prev.key + 1,
       }));
     } else if (!props.hasSubmitted) {
-      setShotTrigger((prev) => (prev.action ? { ...prev, hitter: null, action: null } : prev));
+      setShotTrigger((prev) =>
+        prev.action ? { ...prev, hitter: null, action: null, hitHeight: null } : prev
+      );
     }
   }, [props.hasSubmitted, props.hitterId, props.positions.ball.type, props.previewShot]);
 
@@ -1196,6 +1230,12 @@ export default function TacticalData(
       postPointWalkRef.current = true;
     }
     serveAlreadyPlayedRef.current = false;
+    lastInterceptRef.current = {
+      playerId: null,
+      hitHeight: null,
+      isBajadaWindow: false,
+      isAfterGlass: false,
+    };
     lastScoreRef.current = { player: props.playerScore, ai: props.aiScore };
   }
 
@@ -1341,6 +1381,20 @@ export default function TacticalData(
     props.aiDifficulty,
   ]);
 
+  // Gegner-Treffpunkthöhe für den nächsten KI-Schlag merken (damit auch KI bei tiefen Bällen in die Hocke geht)
+  useEffect(() => {
+    if (aiPadelIntercept) {
+      lastInterceptRef.current = {
+        playerId: aiPadelIntercept.chasingOpp,
+        hitHeight: aiPadelIntercept.interceptPos.y,
+        isBajadaWindow: Boolean(
+          aiPadelIntercept.mode === "after_glass" && activeMatchSim?.isBajadaWindow
+        ),
+        isAfterGlass: aiPadelIntercept.mode === "after_glass",
+      };
+    }
+  }, [aiPadelIntercept, activeMatchSim]);
+
   const oppChaseZone = isPlayerShotInFlight
     ? aiPadelIntercept?.interceptZone || props.selectedZone!
     : isAiPreparingReturn
@@ -1387,86 +1441,6 @@ export default function TacticalData(
   const partnerPos = useMemo(() => getZoneCenter3D("left", activePartnerZone), [activePartnerZone]);
   const opp1Pos = useMemo(() => getZoneCenter3D("right", activeOpp1Zone), [activeOpp1Zone]);
   const opp2Pos = useMemo(() => getZoneCenter3D("right", activeOpp2Zone), [activeOpp2Zone]);
-
-  // --- 3b. DYNAMISCHE GRUNDSTELLUNGEN & BLICK-ZIELE (AUFSCHLAG / RETURN-HOCKE / NETZ) ---
-  const serveRoles = useMemo(() => {
-    const defaultResult = {
-      youStance: (props.isIntroLineup ? "relaxed" : "idle") as IdleStanceAction,
-      partnerStance: (props.isIntroLineup ? "relaxed" : "idle") as IdleStanceAction,
-      opp1Stance: (props.isIntroLineup ? "relaxed" : "idle") as IdleStanceAction,
-      opp2Stance: (props.isIntroLineup ? "relaxed" : "idle") as IdleStanceAction,
-      youLookOverride: null as THREE.Vector3 | null,
-      partnerLookOverride: null as THREE.Vector3 | null,
-      opp1LookOverride: null as THREE.Vector3 | null,
-      opp2LookOverride: null as THREE.Vector3 | null,
-    };
-
-    if (props.isIntroLineup) return defaultResult;
-
-    if (!isServeSetup) {
-      const getRow = (zId: string) => parseInt(zId?.[1] || "2", 10);
-      return {
-        ...defaultResult,
-        youStance: (getRow(activeYouZone) >= 4 ? "net_ready" : "idle") as IdleStanceAction,
-        partnerStance: (getRow(activePartnerZone) >= 4 ? "net_ready" : "idle") as IdleStanceAction,
-        opp1Stance: (getRow(activeOpp1Zone) >= 4 ? "net_ready" : "idle") as IdleStanceAction,
-        opp2Stance: (getRow(activeOpp2Zone) >= 4 ? "net_ready" : "idle") as IdleStanceAction,
-      };
-    }
-
-    const serverId = props.hitterId;
-    const isPlayerTeamServing = serverId === "you" || serverId === "partner";
-
-    if (isPlayerTeamServing) {
-      const serverPos = serverId === "you" ? youPos : partnerPos;
-      const distOpp1X = Math.abs(opp1Pos.x - serverPos.x);
-      const distOpp2X = Math.abs(opp2Pos.x - serverPos.x);
-      const oppReturner: "opp1" | "opp2" = distOpp2X >= distOpp1X ? "opp2" : "opp1";
-      const returnerLookPt = (oppReturner === "opp1" ? opp1Pos : opp2Pos).clone();
-      returnerLookPt.y = 1.3;
-
-      return {
-        youStance: (serverId === "you" ? "serve_ready" : "net_ready") as IdleStanceAction,
-        partnerStance: (serverId === "partner" ? "serve_ready" : "net_ready") as IdleStanceAction,
-        opp1Stance: (oppReturner === "opp1" ? "return_ready" : "idle") as IdleStanceAction,
-        opp2Stance: (oppReturner === "opp2" ? "return_ready" : "idle") as IdleStanceAction,
-        youLookOverride: returnerLookPt,
-        partnerLookOverride: returnerLookPt,
-        opp1LookOverride: null,
-        opp2LookOverride: null,
-      };
-    } else {
-      const serverPos = serverId === "opp1" ? opp1Pos : opp2Pos;
-      const distYouX = Math.abs(youPos.x - serverPos.x);
-      const distPartnerX = Math.abs(partnerPos.x - serverPos.x);
-      const ownReturner: "you" | "partner" = distPartnerX > distYouX ? "partner" : "you";
-      const returnerLookPt = (ownReturner === "you" ? youPos : partnerPos).clone();
-      returnerLookPt.y = 1.3;
-
-      return {
-        youStance: (ownReturner === "you" ? "return_ready" : "idle") as IdleStanceAction,
-        partnerStance: (ownReturner === "partner" ? "return_ready" : "idle") as IdleStanceAction,
-        opp1Stance: (serverId === "opp1" ? "serve_ready" : "net_ready") as IdleStanceAction,
-        opp2Stance: (serverId === "opp2" ? "serve_ready" : "net_ready") as IdleStanceAction,
-        youLookOverride: null,
-        partnerLookOverride: null,
-        opp1LookOverride: returnerLookPt,
-        opp2LookOverride: returnerLookPt,
-      };
-    }
-  }, [
-    props.isIntroLineup,
-    isServeSetup,
-    props.hitterId,
-    activeYouZone,
-    activePartnerZone,
-    activeOpp1Zone,
-    activeOpp2Zone,
-    youPos,
-    partnerPos,
-    opp1Pos,
-    opp2Pos,
-  ]);
 
   // --- 4. LIVE-INTERCEPT WÄHREND TIMER_RUNNING (SCHEIBEN-SPERRE + NULL-MAGNET) ---
   const interceptCalc = useMemo<{
@@ -1526,6 +1500,223 @@ export default function TacticalData(
     props.selectedLaufZone,
     props.selectedPartnerZone,
     hasBallHitGlass,
+  ]);
+
+  // --- 4a. DYNAMISCHE GLASS-PHYSICS-HALTUNGEN (HOCKE / ÜBERKOPF / RETURN / NETZ / AUFSCHLAG) ---
+  const playerStances = useMemo(() => {
+    const defaultResult = {
+      youStance: (props.isIntroLineup ? "relaxed" : "idle") as IdleStanceAction,
+      partnerStance: (props.isIntroLineup ? "relaxed" : "idle") as IdleStanceAction,
+      opp1Stance: (props.isIntroLineup ? "relaxed" : "idle") as IdleStanceAction,
+      opp2Stance: (props.isIntroLineup ? "relaxed" : "idle") as IdleStanceAction,
+      youLookOverride: null as THREE.Vector3 | null,
+      partnerLookOverride: null as THREE.Vector3 | null,
+      opp1LookOverride: null as THREE.Vector3 | null,
+      opp2LookOverride: null as THREE.Vector3 | null,
+    };
+
+    if (props.isIntroLineup) return defaultResult;
+
+    // 1. Echter Aufschlag: strikt nur der Aufschläger in serve_ready, sein Partner net_ready, diagonaler Returner tief
+    if (isServeSetup) {
+      const serverId = props.hitterId;
+      const isPlayerTeamServing = serverId === "you" || serverId === "partner";
+
+      if (isPlayerTeamServing) {
+        const serverPos = serverId === "you" ? youPos : partnerPos;
+        const distOpp1X = Math.abs(opp1Pos.x - serverPos.x);
+        const distOpp2X = Math.abs(opp2Pos.x - serverPos.x);
+        const oppReturner: "opp1" | "opp2" = distOpp2X >= distOpp1X ? "opp2" : "opp1";
+        const returnerLookPt = (oppReturner === "opp1" ? opp1Pos : opp2Pos).clone();
+        returnerLookPt.y = 1.3;
+
+        return {
+          youStance: (serverId === "you" ? "serve_ready" : "net_ready") as IdleStanceAction,
+          partnerStance: (serverId === "partner" ? "serve_ready" : "net_ready") as IdleStanceAction,
+          opp1Stance: (oppReturner === "opp1" ? "return_ready" : "idle") as IdleStanceAction,
+          opp2Stance: (oppReturner === "opp2" ? "return_ready" : "idle") as IdleStanceAction,
+          youLookOverride: returnerLookPt,
+          partnerLookOverride: returnerLookPt,
+          opp1LookOverride: null,
+          opp2LookOverride: null,
+        };
+      } else {
+        const serverPos = serverId === "opp1" ? opp1Pos : opp2Pos;
+        const distYouX = Math.abs(youPos.x - serverPos.x);
+        const distPartnerX = Math.abs(partnerPos.x - serverPos.x);
+        const ownReturner: "you" | "partner" = distPartnerX > distYouX ? "partner" : "you";
+        const returnerLookPt = (ownReturner === "you" ? youPos : partnerPos).clone();
+        returnerLookPt.y = 1.3;
+
+        return {
+          youStance: (ownReturner === "you" ? "return_ready" : "idle") as IdleStanceAction,
+          partnerStance: (ownReturner === "partner" ? "return_ready" : "idle") as IdleStanceAction,
+          opp1Stance: (serverId === "opp1" ? "serve_ready" : "net_ready") as IdleStanceAction,
+          opp2Stance: (serverId === "opp2" ? "serve_ready" : "net_ready") as IdleStanceAction,
+          youLookOverride: null,
+          partnerLookOverride: null,
+          opp1LookOverride: returnerLookPt,
+          opp2LookOverride: returnerLookPt,
+        };
+      }
+    }
+
+    // 2. Laufender Ballwechsel: Basis-Stances nach Reihe (Reihe 4–5: net_ready, Reihe 1–3: idle)
+    const getRow = (zId: string) => parseInt(zId?.[1] || "2", 10);
+    let youStance: IdleStanceAction = getRow(activeYouZone) >= 4 ? "net_ready" : "idle";
+    let partnerStance: IdleStanceAction = getRow(activePartnerZone) >= 4 ? "net_ready" : "idle";
+    let opp1Stance: IdleStanceAction = getRow(activeOpp1Zone) >= 4 ? "net_ready" : "idle";
+    let opp2Stance: IdleStanceAction = getRow(activeOpp2Zone) >= 4 ? "net_ready" : "idle";
+
+    // 2a. Gegner-Ball fliegt auf uns zu (Timer aktiv) -> Hocke / Überkopf / Scheiben-Stance anhand glassPhysics
+    if (props.isTimerActive && activeMatchSim) {
+      const targetDefender: "you" | "partner" =
+        interceptCalc.catcherId ||
+        (Math.abs(partnerPos.x - activeMatchSim.sweetspot.x) <
+        Math.abs(youPos.x - activeMatchSim.sweetspot.x)
+          ? "partner"
+          : "you");
+
+      let defStance: IdleStanceAction = "return_ready";
+      if (interceptCalc.info?.canIntercept) {
+        const hitY = interceptCalc.info.interceptPos.y;
+        if (interceptCalc.info.isBajadaWindow || (!ballTypeIsServe && hitY >= 1.55)) {
+          defStance = "overhead_ready";
+        } else if (hitY < 0.88) {
+          defStance = "low_ready";
+        } else if (interceptCalc.info.isVolley) {
+          defStance = "net_ready";
+        } else if (interceptCalc.info.isAfterGlass) {
+          defStance = "return_ready";
+        } else {
+          defStance = "return_ready";
+        }
+      } else {
+        const expectedY = activeMatchSim.sweetspot.y;
+        if (activeMatchSim.isBajadaWindow || activeBallTypeUpper.includes("LOB")) {
+          defStance = "overhead_ready";
+        } else if (
+          expectedY < 0.88 ||
+          activeBallTypeUpper.includes("CHIQUITA") ||
+          activeBallTypeUpper.includes("VIBORA")
+        ) {
+          defStance = "low_ready";
+        } else if (activeMatchSim.glassHits.length > 0) {
+          defStance = "return_ready";
+        }
+      }
+
+      if (targetDefender === "you") youStance = defStance;
+      else partnerStance = defStance;
+    }
+
+    // 2b. Eigene Schlag-Planung: Hitter nimmt live die passende Vorbereitungs-Pose ein (Hocke / Überkopf / Netz)
+    if (!props.hasSubmitted && !props.isTimerActive && !props.isAiActive && hitterIsPlayerTeam) {
+      let planStance: IdleStanceAction | null = null;
+      if (previewShotUpper === "LOB" || previewShotUpper === "CHIQUITA") {
+        planStance = "low_ready";
+      } else if (
+        previewShotUpper === "SMASH" ||
+        previewShotUpper === "BANDEJA" ||
+        previewShotUpper === "VIBORA" ||
+        previewShotUpper === "BAJADA"
+      ) {
+        planStance = "overhead_ready";
+      } else if (previewShotUpper === "VOLLEY" || previewShotUpper === "BLOCK") {
+        planStance = "net_ready";
+      } else if (
+        lastInterceptRef.current.playerId === props.hitterId &&
+        lastInterceptRef.current.hitHeight != null
+      ) {
+        if (
+          lastInterceptRef.current.isBajadaWindow ||
+          lastInterceptRef.current.hitHeight >= 1.55
+        ) {
+          planStance = "overhead_ready";
+        } else if (lastInterceptRef.current.hitHeight < 0.88) {
+          planStance = "low_ready";
+        }
+      }
+
+      if (planStance) {
+        if (props.hitterId === "you") youStance = planStance;
+        else if (props.hitterId === "partner") partnerStance = planStance;
+      }
+    }
+
+    // 2c. Eigener Schlag fliegt zum Gegner -> KI-Verteidiger reagiert mit Hocke / Überkopf / Volley-Stance
+    if (isPlayerShotInFlight && aiPadelIntercept) {
+      const oppHitY = aiPadelIntercept.interceptPos.y;
+      let oppStance: IdleStanceAction = "return_ready";
+
+      if (
+        aiPadelIntercept.mode === "overhead" ||
+        (aiPadelIntercept.mode === "after_glass" && activeMatchSim?.isBajadaWindow) ||
+        oppHitY >= 1.55
+      ) {
+        oppStance = "overhead_ready";
+      } else if (oppHitY < 0.88) {
+        oppStance = "low_ready";
+      } else if (aiPadelIntercept.mode === "volley") {
+        oppStance = "net_ready";
+      } else if (aiPadelIntercept.mode === "after_glass") {
+        oppStance = "return_ready";
+      }
+
+      if (aiPadelIntercept.chasingOpp === "opp1") opp1Stance = oppStance;
+      else opp2Stance = oppStance;
+    } else if (isAiPreparingReturn && !hitterIsPlayerTeam) {
+      let oppPrepStance: IdleStanceAction | null = null;
+      if (
+        lastInterceptRef.current.playerId === props.hitterId &&
+        lastInterceptRef.current.hitHeight != null
+      ) {
+        if (
+          lastInterceptRef.current.isBajadaWindow ||
+          lastInterceptRef.current.hitHeight >= 1.55
+        ) {
+          oppPrepStance = "overhead_ready";
+        } else if (lastInterceptRef.current.hitHeight < 0.88) {
+          oppPrepStance = "low_ready";
+        }
+      }
+      if (oppPrepStance) {
+        if (props.hitterId === "opp1") opp1Stance = oppPrepStance;
+        else if (props.hitterId === "opp2") opp2Stance = oppPrepStance;
+      }
+    }
+
+    return {
+      ...defaultResult,
+      youStance,
+      partnerStance,
+      opp1Stance,
+      opp2Stance,
+    };
+  }, [
+    props.isIntroLineup,
+    isServeSetup,
+    props.hitterId,
+    props.isTimerActive,
+    props.hasSubmitted,
+    props.isAiActive,
+    hitterIsPlayerTeam,
+    ballTypeIsServe,
+    activeBallTypeUpper,
+    previewShotUpper,
+    isPlayerShotInFlight,
+    isAiPreparingReturn,
+    activeMatchSim,
+    interceptCalc,
+    aiPadelIntercept,
+    activeYouZone,
+    activePartnerZone,
+    activeOpp1Zone,
+    activeOpp2Zone,
+    youPos,
+    partnerPos,
+    opp1Pos,
+    opp2Pos,
   ]);
 
   // --- 4b. DEBUG-MARKIERUNG ALLER GÜLTIGEN ABFANG-FELDER WÄHREND TIMER_RUNNING ---
@@ -1621,6 +1812,13 @@ export default function TacticalData(
       const interceptZone =
         interceptCalc.interceptZone ||
         (catcherId === "you" ? props.positions.you : props.positions.partner);
+
+      lastInterceptRef.current = {
+        playerId: catcherId,
+        hitHeight: info.interceptPos.y,
+        isBajadaWindow: info.isBajadaWindow,
+        isAfterGlass: info.isAfterGlass,
+      };
 
       props.onBallIntercepted?.({
         segmentKind: info.segmentKind,
@@ -1899,15 +2097,16 @@ export default function TacticalData(
         label={getPlayerDisplayLabel("you")}
         isGlowing={!props.isIntroActive && props.activeChar === "you"}
         isHitter={!props.isIntroActive && props.hitterId === "you"}
-        idleAction={serveRoles.youStance}
+        idleAction={playerStances.youStance}
         idlePhaseOffset={0.0}
         isCalmWalk={isCalmWalk}
         shotAction={shotTrigger.hitter === "you" ? shotTrigger.action : null}
         shotTriggerKey={shotTrigger.hitter === "you" ? shotTrigger.key : 0}
+        shotHitHeight={shotTrigger.hitter === "you" ? shotTrigger.hitHeight : null}
         moveSpeedMps={basePlayerMoveSpeed}
         snapImmediate={Boolean(props.isIntroLineup)}
         ballWorldPosRef={ballWorldPosRef}
-        overrideLookTargetPos={serveRoles.youLookOverride}
+        overrideLookTargetPos={playerStances.youLookOverride}
         trackBall={shouldTrackBall}
         onArrivedAtTarget={props.hitterId === "you" ? handleHitterArrived : undefined}
         onClick={() => props.onPlayerClick && props.onPlayerClick("you")}
@@ -1925,15 +2124,16 @@ export default function TacticalData(
         label={getPlayerDisplayLabel("partner")}
         isGlowing={!props.isIntroActive && props.activeChar === "partner"}
         isHitter={!props.isIntroActive && props.hitterId === "partner"}
-        idleAction={serveRoles.partnerStance}
+        idleAction={playerStances.partnerStance}
         idlePhaseOffset={1.7}
         isCalmWalk={isCalmWalk}
         shotAction={shotTrigger.hitter === "partner" ? shotTrigger.action : null}
         shotTriggerKey={shotTrigger.hitter === "partner" ? shotTrigger.key : 0}
+        shotHitHeight={shotTrigger.hitter === "partner" ? shotTrigger.hitHeight : null}
         moveSpeedMps={basePlayerMoveSpeed}
         snapImmediate={Boolean(props.isIntroLineup)}
         ballWorldPosRef={ballWorldPosRef}
-        overrideLookTargetPos={serveRoles.partnerLookOverride}
+        overrideLookTargetPos={playerStances.partnerLookOverride}
         trackBall={shouldTrackBall}
         onArrivedAtTarget={props.hitterId === "partner" ? handleHitterArrived : undefined}
         onClick={() => props.onPlayerClick && props.onPlayerClick("partner")}
@@ -1951,16 +2151,17 @@ export default function TacticalData(
         label={getPlayerDisplayLabel("opp1")}
         isGlowing={!props.isIntroActive && props.activeChar === "opp1"}
         isHitter={!props.isIntroActive && props.hitterId === "opp1"}
-        idleAction={serveRoles.opp1Stance}
+        idleAction={playerStances.opp1Stance}
         idlePhaseOffset={3.1}
         isCalmWalk={isCalmWalk}
         shotAction={shotTrigger.hitter === "opp1" ? shotTrigger.action : null}
         shotTriggerKey={shotTrigger.hitter === "opp1" ? shotTrigger.key : 0}
+        shotHitHeight={shotTrigger.hitter === "opp1" ? shotTrigger.hitHeight : null}
         moveDelaySec={opp1MoveDelay}
         moveSpeedMps={basePlayerMoveSpeed}
         snapImmediate={Boolean(props.isIntroLineup)}
         ballWorldPosRef={ballWorldPosRef}
-        overrideLookTargetPos={serveRoles.opp1LookOverride}
+        overrideLookTargetPos={playerStances.opp1LookOverride}
         trackBall={shouldTrackBall}
         onArrivedAtTarget={props.hitterId === "opp1" ? handleHitterArrived : undefined}
         hidePlayerLabels={props.hidePlayerLabels}
@@ -1976,16 +2177,17 @@ export default function TacticalData(
         label={getPlayerDisplayLabel("opp2")}
         isGlowing={!props.isIntroActive && props.activeChar === "opp2"}
         isHitter={!props.isIntroActive && props.hitterId === "opp2"}
-        idleAction={serveRoles.opp2Stance}
+        idleAction={playerStances.opp2Stance}
         idlePhaseOffset={4.6}
         isCalmWalk={isCalmWalk}
         shotAction={shotTrigger.hitter === "opp2" ? shotTrigger.action : null}
         shotTriggerKey={shotTrigger.hitter === "opp2" ? shotTrigger.key : 0}
+        shotHitHeight={shotTrigger.hitter === "opp2" ? shotTrigger.hitHeight : null}
         moveDelaySec={opp2MoveDelay}
         moveSpeedMps={basePlayerMoveSpeed}
         snapImmediate={Boolean(props.isIntroLineup)}
         ballWorldPosRef={ballWorldPosRef}
-        overrideLookTargetPos={serveRoles.opp2LookOverride}
+        overrideLookTargetPos={playerStances.opp2LookOverride}
         trackBall={shouldTrackBall}
         onArrivedAtTarget={props.hitterId === "opp2" ? handleHitterArrived : undefined}
         hidePlayerLabels={props.hidePlayerLabels}
