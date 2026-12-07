@@ -35,6 +35,9 @@ import AnimatedPadelPlayer, {
 const LETTERS = ["A", "B", "C", "D", "E"];
 const NUMBERS = [1, 2, 3, 4, 5];
 
+/** TEST-SCHALTER: Markiert während des Gegnerballs alle gültigen Abfang-Felder (Grün = vor Scheibe, Gelb = beides, Orange = nach Scheibe) */
+const SHOW_INTERCEPT_DEBUG_ZONES = true;
+
 /** Falls die GLBs in public/models/ liegen, hier "/models" eintragen */
 const MODEL_BASE_PATH = "";
 
@@ -147,19 +150,40 @@ function getShotColor(schlagTyp: string): string {
   return "#ffffff";
 }
 
-/** Verteilt die Timer-Zeit beim Gegnerball gleichmäßig auf Flug übers Netz (55–65 %) und Boden/Scheibe */
+/** Verteilt die Timer-Zeit beim Gegnerball gleichmäßig auf Netzflug, Boden->Scheibe und Rebound */
 function getTimerSegmentScales(sim: MatchTrajectoryResult, availableSec: number) {
   const total = Math.max(0.05, sim.totalDuration);
   const tBounce = Math.max(0.05, Math.min(total - 0.05, sim.firstBounceTime));
-  const postDuration = Math.max(0.05, total - tBounce);
+  const hasGlass = sim.glassHits.length > 0;
+  const tGlass = hasGlass
+    ? Math.max(tBounce + 0.04, Math.min(total - 0.04, sim.glassHits[0].time))
+    : total;
 
-  const approachShare = Math.max(0.55, Math.min(0.65, tBounce / total));
-  const approachRealSec = Math.max(0.4, availableSec * approachShare);
-  const postRealSec = Math.max(0.3, availableSec * (1 - approachShare));
+  if (!hasGlass) {
+    const postDuration = Math.max(0.05, total - tBounce);
+    const approachShare = Math.max(0.54, Math.min(0.64, tBounce / total));
+    const approachRealSec = Math.max(0.5, availableSec * approachShare);
+    const postRealSec = Math.max(0.4, availableSec * (1 - approachShare));
+    return {
+      approachScale: tBounce / approachRealSec,
+      toGlassScale: postDuration / postRealSec,
+      afterGlassScale: postDuration / postRealSec,
+    };
+  }
+
+  const toGlassDuration = Math.max(0.04, tGlass - tBounce);
+  const afterGlassDuration = Math.max(0.04, total - tGlass);
+
+  // Gleichmäßige, gut lesbare Verteilung: ~48 % bis 1. Aufsprung, ~18 % bis Scheibe, ~34 % nach Scheibe
+  const approachShare = Math.max(0.46, Math.min(0.56, tBounce / total));
+  const remainingShare = 1 - approachShare;
+  const toGlassShare = remainingShare * 0.34;
+  const afterGlassShare = remainingShare * 0.66;
 
   return {
-    approachScale: tBounce / approachRealSec,
-    postBounceScale: postDuration / postRealSec,
+    approachScale: tBounce / Math.max(0.5, availableSec * approachShare),
+    toGlassScale: toGlassDuration / Math.max(0.25, availableSec * toGlassShare),
+    afterGlassScale: afterGlassDuration / Math.max(0.4, availableSec * afterGlassShare),
   };
 }
 
@@ -339,24 +363,30 @@ const AnimatedBall = memo(function AnimatedBall({
 
     const activeIntercept = interceptRef.current;
 
-    const availableSec = Math.max(0.8, (flightTimeMs || 3800) / 1000 - effectiveDelay);
+    const availableSec = Math.max(0.8, (flightTimeMs || 4800) / 1000 - effectiveDelay);
     const exactFitScale = matchSim.totalDuration / availableSec;
 
     let timeScale = exactFitScale;
     if (isCinematicMode) {
       timeScale = 0.55;
     } else if (isTimerPhase) {
-      const { approachScale, postBounceScale } = getTimerSegmentScales(matchSim, availableSec);
-      const isBeforeFirstBounce = ballSimTimeRef.current < matchSim.firstBounceTime;
-      const baseSegScale = isBeforeFirstBounce ? approachScale : postBounceScale;
+      const { approachScale, toGlassScale, afterGlassScale } = getTimerSegmentScales(
+        matchSim,
+        availableSec
+      );
+      const tCur = ballSimTimeRef.current;
+      const firstGlassTime =
+        matchSim.glassHits.length > 0 ? matchSim.glassHits[0].time : Infinity;
 
-      if (activeIntercept?.canIntercept) {
-        timeScale = isBeforeFirstBounce
-          ? Math.min(0.72, baseSegScale * 1.35)
-          : Math.min(1.0, baseSegScale * 1.25);
-      } else {
-        timeScale = baseSegScale;
+      let baseSegScale = afterGlassScale;
+      if (tCur < matchSim.firstBounceTime) {
+        baseSegScale = approachScale;
+      } else if (tCur < firstGlassTime) {
+        baseSegScale = toGlassScale;
       }
+
+      // Ruhiges, gleichmäßiges Tempo ohne hektisches Beschleunigen nach dem Klick
+      timeScale = activeIntercept?.canIntercept ? baseSegScale * 1.08 : baseSegScale;
     }
 
     const nextSimTime = ballSimTimeRef.current + safeDelta * timeScale;
@@ -1178,7 +1208,6 @@ export default function TacticalData(
     (hitterIsPlayerTeam && ballStartSide === "left") ||
     (!hitterIsPlayerTeam && ballStartSide === "right");
 
-  // Prüft, ob das aktuell am Ball befindliche Team überhaupt das aufschlagende Team ist
   const serveMatchesTeam =
     typeof props.isPlayerTeamServe === "boolean"
       ? props.isPlayerTeamServe
@@ -1186,7 +1215,6 @@ export default function TacticalData(
         : !hitterIsPlayerTeam && ballStartSide === "right"
       : hitterMatchesBallSide && props.phase !== "ai_prepare";
 
-  // Sobald das annehmende Team am Ball ist, ist die Aufschlag-Phase für diesen Punkt vorbei
   if (
     typeof props.isPlayerTeamServe === "boolean" &&
     !props.isIntroLineup &&
@@ -1375,7 +1403,6 @@ export default function TacticalData(
 
     if (props.isIntroLineup) return defaultResult;
 
-    // Im laufenden Ballwechsel (kein Aufschlag): Reihe 1–3 bekommen immer die neue Grundhaltung ("idle"), Reihe 4–5 "net_ready"
     if (!isServeSetup) {
       const getRow = (zId: string) => parseInt(zId?.[1] || "2", 10);
       return {
@@ -1387,7 +1414,6 @@ export default function TacticalData(
       };
     }
 
-    // Echter Aufschlag: nur der Aufschläger bekommt serve_ready, sein Partner net_ready, diagonaler Returner return_ready
     const serverId = props.hitterId;
     const isPlayerTeamServing = serverId === "you" || serverId === "partner";
 
@@ -1500,6 +1526,86 @@ export default function TacticalData(
     props.selectedLaufZone,
     props.selectedPartnerZone,
     hasBallHitGlass,
+  ]);
+
+  // --- 4b. DEBUG-MARKIERUNG ALLER GÜLTIGEN ABFANG-FELDER WÄHREND TIMER_RUNNING ---
+  const debugInterceptMap = useMemo(() => {
+    const map = new Map<string, "before" | "after" | "both">();
+    if (!SHOW_INTERCEPT_DEBUG_ZONES || !props.isTimerActive || !activeMatchSim) {
+      return map;
+    }
+
+    const youOriginVec = getZoneCenter3D("left", runOriginsRef.current.you);
+    const partnerOriginVec = getZoneCenter3D("left", runOriginsRef.current.partner);
+    const postGlassList =
+      activeMatchSim.glassHits.length > 0
+        ? getPostGlassInterceptZones(activeMatchSim, "left")
+        : [];
+
+    for (const zId of allZoneIds) {
+      const targetVec = getZoneCenter3D("left", zId);
+
+      if (hasBallHitGlass) {
+        if (!postGlassList.includes(zId)) continue;
+        const hitAfter = resolveMatchIntercept({
+          sim: activeMatchSim,
+          playerStartPos: { x: youOriginVec.x, z: youOriginVec.z },
+          targetZonePos: { x: targetVec.x, z: targetVec.z },
+          targetZoneId: zId,
+          side: "left",
+          currentBallTime: activeMatchSim.glassHits[0]?.time ?? 0,
+          hasHitGlass: true,
+          preferAfterGlass: true,
+        });
+        if (hitAfter.canIntercept) {
+          map.set(zId, "after");
+        }
+        continue;
+      }
+
+      const hitYouBefore = resolveMatchIntercept({
+        sim: activeMatchSim,
+        playerStartPos: { x: youOriginVec.x, z: youOriginVec.z },
+        targetZonePos: { x: targetVec.x, z: targetVec.z },
+        targetZoneId: zId,
+        side: "left",
+        currentBallTime: 0,
+        hasHitGlass: false,
+        preferAfterGlass: false,
+      });
+      const hitPartnerBefore = resolveMatchIntercept({
+        sim: activeMatchSim,
+        playerStartPos: { x: partnerOriginVec.x, z: partnerOriginVec.z },
+        targetZonePos: { x: targetVec.x, z: targetVec.z },
+        targetZoneId: zId,
+        side: "left",
+        currentBallTime: 0,
+        hasHitGlass: false,
+        preferAfterGlass: false,
+      });
+
+      const canBefore =
+        (hitYouBefore.canIntercept && !hitYouBefore.isAfterGlass) ||
+        (hitPartnerBefore.canIntercept && !hitPartnerBefore.isAfterGlass);
+      const canAfter = postGlassList.includes(zId);
+
+      if (canBefore && canAfter) {
+        map.set(zId, "both");
+      } else if (canBefore) {
+        map.set(zId, "before");
+      } else if (canAfter) {
+        map.set(zId, "after");
+      }
+    }
+
+    return map;
+  }, [
+    props.isTimerActive,
+    activeMatchSim,
+    allZoneIds,
+    hasBallHitGlass,
+    props.positions.you,
+    props.positions.partner,
   ]);
 
   const opponentInterceptInfo = aiPadelIntercept
@@ -1629,6 +1735,10 @@ export default function TacticalData(
 
         const isSelectedYou = !isLocked && props.selectedLaufZone === zoneId;
         const isSelectedPartner = !isLocked && props.selectedPartnerZone === zoneId;
+        const debugStatus =
+          SHOW_INTERCEPT_DEBUG_ZONES && props.isTimerActive
+            ? debugInterceptMap.get(zoneId) || null
+            : null;
 
         const isSelectedLeftAfterSubmit =
           isLocked && (props.selectedLaufZone === zoneId || props.selectedPartnerZone === zoneId);
@@ -1642,15 +1752,29 @@ export default function TacticalData(
         let emissiveLeft = 0;
         let opLeft = 0;
         if (!isLocked) {
+          if (debugStatus === "before") {
+            colorLeft = "#22c55e";
+            emissiveLeft = 2.0;
+            opLeft = 0.24;
+          } else if (debugStatus === "both") {
+            colorLeft = "#eab308";
+            emissiveLeft = 2.2;
+            opLeft = 0.28;
+          } else if (debugStatus === "after") {
+            colorLeft = "#f97316";
+            emissiveLeft = hasBallHitGlass ? 3.0 : 2.0;
+            opLeft = hasBallHitGlass ? 0.36 : 0.24;
+          }
+
           if (isSelectedYou) {
             colorLeft = "#a855f7";
-            emissiveLeft = 2;
-            opLeft = 0.25;
+            emissiveLeft = 2.2;
+            opLeft = 0.3;
           }
           if (isSelectedPartner) {
             colorLeft = "#06b6d4";
-            emissiveLeft = 2;
-            opLeft = 0.25;
+            emissiveLeft = 2.2;
+            opLeft = 0.3;
           }
           if (isSelectedYou && isSelectedPartner) {
             colorLeft = props.activeChar === "you" ? "#a855f7" : "#06b6d4";
