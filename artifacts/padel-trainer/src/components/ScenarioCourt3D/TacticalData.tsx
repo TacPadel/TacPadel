@@ -58,6 +58,8 @@ const LOB_RUN_RELEASE_SEC = 0.48;
 const SHOT_ANIMATION_SPEED = 2.0;
 const RUN_ANIMATION_SPEED = 1.15;
 
+type IdleStanceAction = "idle" | "return_ready" | "serve_ready" | "net_ready" | "relaxed";
+
 type MoveMode =
   | "none"
   | "walk"
@@ -151,7 +153,6 @@ function getTimerSegmentScales(sim: MatchTrajectoryResult, availableSec: number)
   const tBounce = Math.max(0.05, Math.min(total - 0.05, sim.firstBounceTime));
   const postDuration = Math.max(0.05, total - tBounce);
 
-  // Flache Schläge (Drive/Aufschlag) bekommen 55 % für den Flug übers Netz; Lobs behalten ihren größeren Anteil
   const approachShare = Math.max(0.55, Math.min(0.65, tBounce / total));
   const approachRealSec = Math.max(0.4, availableSec * approachShare);
   const postRealSec = Math.max(0.3, availableSec * (1 - approachShare));
@@ -205,7 +206,6 @@ const AnimatedBall = memo(function AnimatedBall({
   const hasInterceptedRef = useRef(false);
   const hasGlassHitRef = useRef(false);
 
-  // Live-Refs, damit ein Laufziel-Klick den Ballflug nicht zurücksetzt
   const interceptRef = useRef<MatchInterceptInfo | null>(interceptInfo);
   interceptRef.current = interceptInfo;
   const oppInterceptRef = useRef(opponentInterceptInfo);
@@ -233,7 +233,6 @@ const AnimatedBall = memo(function AnimatedBall({
     ballWorldPosRef,
   ]);
 
-  // Sonder-Kurven für Netz- und Direkte-Wand-Fehler beibehalten
   const errorCurves = useMemo(() => {
     if (!targetPos || (!isNetCrash && !isWallDirectCrash)) return null;
 
@@ -312,7 +311,6 @@ const AnimatedBall = memo(function AnimatedBall({
       return;
     }
 
-    // 1. Fehler-Kurve (Netz / Direkt-Wand)
     if (errorCurves && errorCurves.totalLen > 0) {
       const durationSec = Math.max(1.4, (flightTimeMs || 3000) / 1000 - effectiveDelay);
       errorProgressRef.current = Math.min(
@@ -334,7 +332,6 @@ const AnimatedBall = memo(function AnimatedBall({
       return;
     }
 
-    // 2. Echte 3D-GlassPhysics-Flugbahn mit Segment-Ausgleich für den Gegnerball
     if (!matchSim) {
       ballWorldPosRef.current.copy(ballRef.current.position);
       return;
@@ -364,7 +361,6 @@ const AnimatedBall = memo(function AnimatedBall({
 
     const nextSimTime = ballSimTimeRef.current + safeDelta * timeScale;
 
-    // 2a. Früher Intercept VOR der Scheibe (Volley / direkter Block / nach 1. Aufsprung)
     if (
       isTimerPhase &&
       activeIntercept?.canIntercept &&
@@ -382,7 +378,6 @@ const AnimatedBall = memo(function AnimatedBall({
       return;
     }
 
-    // 2b. Scheibenkontakt erkennen -> Sperre für alle Zonen vor dem Glas auslösen
     if (
       isTimerPhase &&
       !hasGlassHitRef.current &&
@@ -393,7 +388,6 @@ const AnimatedBall = memo(function AnimatedBall({
       onGlassHitRef.current?.(matchSim.glassHits[0].wall);
     }
 
-    // 2c. Intercept NACH der Scheibe (auf der after_glass-Flugbahn)
     if (
       isTimerPhase &&
       activeIntercept?.canIntercept &&
@@ -411,7 +405,6 @@ const AnimatedBall = memo(function AnimatedBall({
       return;
     }
 
-    // 2d. Sauberer Stopp am Schläger des Gegners (nur bei spielbaren eigenen Schlägen)
     const activeOppIntercept = oppInterceptRef.current;
     if (!isTimerPhase && activeOppIntercept && nextSimTime >= activeOppIntercept.interceptTime) {
       ballSimTimeRef.current = activeOppIntercept.interceptTime;
@@ -467,6 +460,7 @@ const Real3DPlayer = memo(function Real3DPlayer({
   racketId = "racket_starter",
   baseRotationY = 0,
   idleAction = "idle",
+  idlePhaseOffset = 0,
   isCalmWalk = false,
   shotAction,
   shotTriggerKey = 0,
@@ -474,6 +468,7 @@ const Real3DPlayer = memo(function Real3DPlayer({
   moveSpeedMps = COURT_RUN_SPEED_MPS,
   snapImmediate = false,
   ballWorldPosRef,
+  overrideLookTargetPos = null,
   trackBall = true,
   onArrivedAtTarget,
   hidePlayerLabels,
@@ -489,7 +484,8 @@ const Real3DPlayer = memo(function Real3DPlayer({
   partnerId?: string | null;
   racketId?: string | null;
   baseRotationY?: number;
-  idleAction?: "idle" | "relaxed";
+  idleAction?: IdleStanceAction;
+  idlePhaseOffset?: number;
   isCalmWalk?: boolean;
   shotAction?: PlayerAction | null;
   shotTriggerKey?: number;
@@ -497,6 +493,7 @@ const Real3DPlayer = memo(function Real3DPlayer({
   moveSpeedMps?: number;
   snapImmediate?: boolean;
   ballWorldPosRef?: React.MutableRefObject<THREE.Vector3>;
+  overrideLookTargetPos?: THREE.Vector3 | null;
   trackBall?: boolean;
   onArrivedAtTarget?: () => void;
   hidePlayerLabels?: boolean;
@@ -511,7 +508,6 @@ const Real3DPlayer = memo(function Real3DPlayer({
   const activeShotRef = useRef<PlayerAction | null>(null);
   const hasNotifiedArrivalRef = useRef(!snapImmediate);
 
-  // Hysterese-Schulterseite (+1 = links, -1 = rechts), damit der Blick über die Schulter nie flackert
   const shoulderSignRef = useRef<1 | -1>(1);
   const lookAtRef = useRef<PlayerLookOffsets>({
     spineYaw: 0,
@@ -642,9 +638,11 @@ const Real3DPlayer = memo(function Real3DPlayer({
     let desiredYaw = baseRotationY;
     let currentMoveMode: MoveMode = "none";
 
-    // Dynamische Ball-Daten relativ zur Spielerseite berechnen
-    const ballPos = ballWorldPosRef?.current;
-    const canTrackBall = Boolean(trackBall && ballPos && !activeShotRef.current && idleAction !== "relaxed");
+    // Primäres Blickziel: beim Aufschlag-Setup ggf. Override (z. B. gegnerischer Returner), sonst 3D-Ball
+    const lookTarget = overrideLookTargetPos || ballWorldPosRef?.current || null;
+    const canTrackTarget = Boolean(
+      trackBall && lookTarget && !activeShotRef.current && idleAction !== "relaxed"
+    );
 
     let toBallX = 0;
     let toBallZ = 0;
@@ -653,15 +651,14 @@ const Real3DPlayer = memo(function Real3DPlayer({
     let ballLeft = 0;
     let ballHorizDist = 1;
 
-    if (canTrackBall && ballPos) {
-      toBallX = ballPos.x - group.position.x;
-      toBallZ = ballPos.z - group.position.z;
-      toBallY = ballPos.y;
+    if (canTrackTarget && lookTarget) {
+      toBallX = lookTarget.x - group.position.x;
+      toBallZ = lookTarget.z - group.position.z;
+      toBallY = lookTarget.y;
       ballFwd = baseRotationY === 0 ? toBallZ : -toBallZ;
       ballLeft = baseRotationY === 0 ? toBallX : -toBallX;
       ballHorizDist = Math.hypot(toBallX, toBallZ);
 
-      // Schulterseite mit Hysterese aktualisieren, damit bei Bällen hinter dem Rücken nichts zuckt
       if (ballFwd >= -0.35) {
         if (Math.abs(ballLeft) > 0.22) {
           shoulderSignRef.current = ballLeft >= 0 ? 1 : -1;
@@ -689,8 +686,7 @@ const Real3DPlayer = memo(function Real3DPlayer({
 
         if (isSameRowSidestep) {
           currentMoveMode = rightDist >= 0 ? "sidestep_right" : "sidestep_left";
-          // Auch beim Seitwärtsschritt leicht den Winkel zum Ball schließen (max. ±14°)
-          if (canTrackBall && ballFwd > 0.3) {
+          if (canTrackTarget && ballFwd > 0.3) {
             const relYaw = Math.atan2(ballLeft, ballFwd);
             desiredYaw = baseRotationY + THREE.MathUtils.clamp(relYaw * 0.24, -0.24, 0.24);
           } else {
@@ -731,19 +727,26 @@ const Real3DPlayer = memo(function Real3DPlayer({
       }
       updateMoveMode("none");
 
-      // Differenzierte Körper-Ausrichtung im Stand je nach Ballzone:
-      if (canTrackBall && ballHorizDist > 0.35) {
+      // Differenzierte Körper-Ausrichtung im Stand je nach Stance & Ballzone:
+      if (idleAction === "serve_ready") {
+        // Aufschlag-Stance hat bereits eigene Hüft-Ausrichtung -> nur minimal zum Returner ausrichten
+        const relYaw = canTrackTarget && ballFwd > 0.3 ? Math.atan2(ballLeft, ballFwd) : 0;
+        desiredYaw = baseRotationY + THREE.MathUtils.clamp(relYaw * 0.18, -0.2, 0.2);
+      } else if (canTrackTarget && ballHorizDist > 0.35) {
         const relYaw = Math.atan2(ballLeft, ballFwd);
         if (ballFwd >= 0.6) {
           // Ball vor dem Spieler (Gegnerseite / Netz): Hüfte schließt leicht den Winkel (max ±24°)
           desiredYaw = baseRotationY + THREE.MathUtils.clamp(relYaw * 0.35, -0.42, 0.42);
         } else if (ballFwd >= -0.5) {
-          // Ball seitlich (z. B. beim Partner): stabil zum Netz bleiben, max ±28° mitdrehen
-          desiredYaw = baseRotationY + THREE.MathUtils.clamp(relYaw * 0.3, -0.49, 0.49);
-        } else {
-          // Ball hinter dem Spieler (Lob über Kopf / Partner hinten): nur halbseitig öffnen (~34°), nie 180° wegdrehen
+          // Ball seitlich auf gleicher Höhe: stabil zum Netz bleiben, max ±24° mitdrehen
+          desiredYaw = baseRotationY + THREE.MathUtils.clamp(relYaw * 0.26, -0.42, 0.42);
+        } else if (toBallY >= 2.2) {
+          // Hoher Lob über den Kopf hinweg: halbseitig öffnen (~28°), um dem Lob nachzuschauen
           const behindBlend = THREE.MathUtils.clamp((-ballFwd - 0.5) / 2.0, 0.55, 1.0);
-          desiredYaw = baseRotationY + shoulderSignRef.current * 0.58 * behindBlend;
+          desiredYaw = baseRotationY + shoulderSignRef.current * 0.48 * behindBlend;
+        } else {
+          // Flacher Ball hinter dem Spieler (z. B. Partner spielt hinten): am Netz spielbereit bleiben (max ±15°)
+          desiredYaw = baseRotationY + shoulderSignRef.current * 0.24;
         }
       } else {
         desiredYaw = baseRotationY;
@@ -760,19 +763,18 @@ const Real3DPlayer = memo(function Real3DPlayer({
     }
 
     // Oberkörper-, Nacken- & Kopf-Tracking relativ zur aktuellen Körper-Drehung
-    if (canTrackBall && modelYawRef.current && ballHorizDist > 0.25) {
+    if (canTrackTarget && modelYawRef.current && ballHorizDist > 0.25) {
       const curYaw = modelYawRef.current.rotation.y;
       const bodyFwd = Math.sin(curYaw) * toBallX + Math.cos(curYaw) * toBallZ;
       const bodyLeft = Math.cos(curYaw) * toBallX - Math.sin(curYaw) * toBallZ;
 
+      const isFlatBallBehind = !overrideLookTargetPos && ballFwd < -0.5 && toBallY < 2.2;
       let localYawRad = Math.atan2(bodyLeft, bodyFwd);
-      // Wenn der Ball hinter der aktuellen Hüft-Ausrichtung liegt, sauber über die stabile Schulter blicken
       if (Math.abs(localYawRad) > 1.85) {
         localYawRad = shoulderSignRef.current * Math.min(Math.abs(localYawRad), 2.05);
       }
       const localYawDeg = THREE.MathUtils.radToDeg(localYawRad);
 
-      // Vertikaler Blickwinkel (negatives X = nach oben zum Lob, positives X = leicht nach unten)
       const elevDeg = THREE.MathUtils.radToDeg(
         Math.atan2(toBallY - PLAYER_EYE_HEIGHT_M, Math.max(1.25, ballHorizDist))
       );
@@ -781,14 +783,18 @@ const Real3DPlayer = memo(function Real3DPlayer({
       const isSprinting = currentMoveMode === "run" || currentMoveMode === "walk";
       const targetSpineYaw = isSprinting
         ? THREE.MathUtils.clamp(localYawDeg * 0.12, -10, 10)
-        : THREE.MathUtils.clamp(localYawDeg * 0.26, -22, 22);
-      const targetNeckYaw = THREE.MathUtils.clamp(localYawDeg * 0.24, -22, 22);
-      const targetHeadYaw = THREE.MathUtils.clamp(localYawDeg * 0.42, -38, 38);
+        : isFlatBallBehind
+        ? THREE.MathUtils.clamp(localYawDeg * 0.12, -12, 12)
+        : THREE.MathUtils.clamp(localYawDeg * 0.24, -20, 20);
+      const targetNeckYaw = isFlatBallBehind
+        ? THREE.MathUtils.clamp(localYawDeg * 0.14, -14, 14)
+        : THREE.MathUtils.clamp(localYawDeg * 0.24, -22, 22);
+      const targetHeadYaw = isFlatBallBehind
+        ? THREE.MathUtils.clamp(localYawDeg * 0.24, -26, 26)
+        : THREE.MathUtils.clamp(localYawDeg * 0.42, -38, 38);
 
-      // Beim Hochschauen (Lob) hebt sich der obere Rücken ganz leicht mit an; nach unten bleibt der Rücken stabil
-      const targetSpinePitch = rawPitchDeg < -8
-        ? THREE.MathUtils.clamp((rawPitchDeg + 8) * 0.25, -7, 0)
-        : 0;
+      const targetSpinePitch =
+        rawPitchDeg < -8 ? THREE.MathUtils.clamp((rawPitchDeg + 8) * 0.25, -7, 0) : 0;
       const targetNeckPitch = THREE.MathUtils.clamp(rawPitchDeg * 0.28, -12, 6);
       const targetHeadPitch = THREE.MathUtils.clamp(rawPitchDeg * 0.68, -32, 14);
 
@@ -901,6 +907,7 @@ const Real3DPlayer = memo(function Real3DPlayer({
                 rotationY={0}
                 scale={COURT_PLAYER_SCALE}
                 showRacket
+                idlePhaseOffset={idlePhaseOffset}
                 lookAtRef={lookAtRef}
                 onActionFinished={() => {
                   activeShotRef.current = null;
@@ -922,6 +929,7 @@ const Real3DPlayer = memo(function Real3DPlayer({
               rotationY={0}
               scale={COURT_PLAYER_SCALE}
               showRacket
+              idlePhaseOffset={idlePhaseOffset}
               lookAtRef={lookAtRef}
               onActionFinished={() => {
                 activeShotRef.current = null;
@@ -990,7 +998,6 @@ export default function TacticalData(
   const ballSimTimeRef = useRef<number>(0);
   const ballWorldPosRef = useRef<THREE.Vector3>(new THREE.Vector3(0, 1.4, 0));
 
-  // Synchrones Tracking, damit nach einem Punktgewinn sofort im ruhigen Intro-Gehtempo eingelaufen wird
   const postPointWalkRef = useRef<boolean>(false);
   const lastScoreRef = useRef<{
     player: number | string | undefined;
@@ -1157,7 +1164,6 @@ export default function TacticalData(
       activeBallTypeUpper === "PREPARE_SERVE" ||
       activeBallTypeUpper === "SERVE");
 
-  // Punktwechsel erkennen -> ruhiges Gehen zur nächsten Aufschlag-/Return-Position aktivieren
   if (
     props.playerScore !== lastScoreRef.current.player ||
     props.aiScore !== lastScoreRef.current.ai
@@ -1308,7 +1314,6 @@ export default function TacticalData(
   const opp2MoveDelay =
     !props.isIntroActive && isPlayerShotInFlight && chasingOpp === "opp2" ? currentShotImpactDelay : 0;
   const basePlayerMoveSpeed = isCalmWalk ? INTRO_WALK_SPEED_MPS : COURT_RUN_SPEED_MPS;
-  const playerIdleAction: "idle" | "relaxed" = props.isIntroLineup ? "relaxed" : "idle";
   const showBall = props.hasSubmitted || (!props.isIntroLineup && introBallReady);
   const shouldTrackBall = Boolean(showBall && !props.isIntroActive && !props.gameOver);
 
@@ -1316,6 +1321,91 @@ export default function TacticalData(
   const partnerPos = useMemo(() => getZoneCenter3D("left", activePartnerZone), [activePartnerZone]);
   const opp1Pos = useMemo(() => getZoneCenter3D("right", activeOpp1Zone), [activeOpp1Zone]);
   const opp2Pos = useMemo(() => getZoneCenter3D("right", activeOpp2Zone), [activeOpp2Zone]);
+
+  // --- 3b. DYNAMISCHE GRUNDSTELLUNGEN & BLICK-ZIELE (AUFSCHLAG / RETURN-HOCKE / NETZ) ---
+  const serveRoles = useMemo(() => {
+    const defaultResult = {
+      youStance: (props.isIntroLineup ? "relaxed" : "idle") as IdleStanceAction,
+      partnerStance: (props.isIntroLineup ? "relaxed" : "idle") as IdleStanceAction,
+      opp1Stance: (props.isIntroLineup ? "relaxed" : "idle") as IdleStanceAction,
+      opp2Stance: (props.isIntroLineup ? "relaxed" : "idle") as IdleStanceAction,
+      youLookOverride: null as THREE.Vector3 | null,
+      partnerLookOverride: null as THREE.Vector3 | null,
+      opp1LookOverride: null as THREE.Vector3 | null,
+      opp2LookOverride: null as THREE.Vector3 | null,
+    };
+
+    if (props.isIntroLineup) return defaultResult;
+
+    // Im laufenden Ballwechsel (ohne Aufschlag): Netzspieler (Reihe 4/5) bekommen kompakte Netz-Stance
+    if (!isServeSetup) {
+      const getRow = (zId: string) => parseInt(zId?.[1] || "2", 10);
+      return {
+        ...defaultResult,
+        youStance: (getRow(activeYouZone) >= 4 ? "net_ready" : "idle") as IdleStanceAction,
+        partnerStance: (getRow(activePartnerZone) >= 4 ? "net_ready" : "idle") as IdleStanceAction,
+        opp1Stance: (getRow(activeOpp1Zone) >= 4 ? "net_ready" : "idle") as IdleStanceAction,
+        opp2Stance: (getRow(activeOpp2Zone) >= 4 ? "net_ready" : "idle") as IdleStanceAction,
+      };
+    }
+
+    // Aufschlag-Setup: Aufschläger, Netzpartner, diagonaler Return-Spieler (tiefe Hocke) & Return-Partner
+    const serverId = props.hitterId;
+    const isPlayerTeamServing = serverId === "you" || serverId === "partner";
+
+    if (isPlayerTeamServing) {
+      const serverPos = serverId === "you" ? youPos : partnerPos;
+      // Diagonal gegenüberliegender Gegner nimmt den Aufschlag an
+      const distOpp1X = Math.abs(opp1Pos.x - serverPos.x);
+      const distOpp2X = Math.abs(opp2Pos.x - serverPos.x);
+      const oppReturner: "opp1" | "opp2" = distOpp2X >= distOpp1X ? "opp2" : "opp1";
+      const returnerLookPt = (oppReturner === "opp1" ? opp1Pos : opp2Pos).clone();
+      returnerLookPt.y = 1.3;
+
+      return {
+        youStance: (serverId === "you" ? "serve_ready" : "net_ready") as IdleStanceAction,
+        partnerStance: (serverId === "partner" ? "serve_ready" : "net_ready") as IdleStanceAction,
+        opp1Stance: (oppReturner === "opp1" ? "return_ready" : "idle") as IdleStanceAction,
+        opp2Stance: (oppReturner === "opp2" ? "return_ready" : "idle") as IdleStanceAction,
+        // Aufschläger & sein Netzpartner schauen nach vorne Richtung gegnerischen Returner (nie nach hinten!)
+        youLookOverride: returnerLookPt,
+        partnerLookOverride: returnerLookPt,
+        opp1LookOverride: null,
+        opp2LookOverride: null,
+      };
+    } else {
+      const serverPos = serverId === "opp1" ? opp1Pos : opp2Pos;
+      // Diagonal gegenüberliegender eigener Spieler geht tief in die Return-Hocke
+      const distYouX = Math.abs(youPos.x - serverPos.x);
+      const distPartnerX = Math.abs(partnerPos.x - serverPos.x);
+      const ownReturner: "you" | "partner" = distPartnerX > distYouX ? "partner" : "you";
+      const returnerLookPt = (ownReturner === "you" ? youPos : partnerPos).clone();
+      returnerLookPt.y = 1.3;
+
+      return {
+        youStance: (ownReturner === "you" ? "return_ready" : "idle") as IdleStanceAction,
+        partnerStance: (ownReturner === "partner" ? "return_ready" : "idle") as IdleStanceAction,
+        opp1Stance: (serverId === "opp1" ? "serve_ready" : "net_ready") as IdleStanceAction,
+        opp2Stance: (serverId === "opp2" ? "serve_ready" : "net_ready") as IdleStanceAction,
+        youLookOverride: null,
+        partnerLookOverride: null,
+        opp1LookOverride: returnerLookPt,
+        opp2LookOverride: returnerLookPt,
+      };
+    }
+  }, [
+    props.isIntroLineup,
+    isServeSetup,
+    props.hitterId,
+    activeYouZone,
+    activePartnerZone,
+    activeOpp1Zone,
+    activeOpp2Zone,
+    youPos,
+    partnerPos,
+    opp1Pos,
+    opp2Pos,
+  ]);
 
   // --- 4. LIVE-INTERCEPT WÄHREND TIMER_RUNNING (SCHEIBEN-SPERRE + NULL-MAGNET) ---
   const interceptCalc = useMemo<{
@@ -1363,7 +1453,6 @@ export default function TacticalData(
       return validCandidates[0];
     }
     if (validCandidates.length > 1) {
-      // Wenn beide ein gültiges Feld gewählt haben: den früheren Kontakt nehmen
       return validCandidates[0].info.interceptTime <= validCandidates[1].info.interceptTime
         ? validCandidates[0]
         : validCandidates[1];
@@ -1422,7 +1511,7 @@ export default function TacticalData(
     [activeMatchSim, props.onGlassHit]
   );
 
-  // --- 5. VORSCHAU-FLUGBAHN AUS DERSELBEN GLASS-PHYSIK (INKL. POR-3 / CHIQUITA-POTENZIAL) ---
+  // --- 5. VORSCHAU-FLUGBAHN AUS DERSELBEN GLASS-PHYSIK ---
   const previewTargetZoneId =
     isLocked && props.bestZones && props.bestZones.length > 0
       ? props.bestZones[0]
@@ -1435,7 +1524,6 @@ export default function TacticalData(
     const sType = props.previewShot || props.positions.ball.type || "DRIVE";
     const upperSType = sType.toUpperCase();
 
-    // In der Planung zeigt die Vorschau das volle Potenzial (z. B. Por 3 bei Smash vom Netz)
     let previewOutcome: MatchOutcome = props.isTimerActive ? "playable" : matchOutcome;
     if (!props.hasSubmitted && !props.isTimerActive && !props.isAiActive) {
       const hitFromZoneId = props.positions[props.hitterId] || props.positions.you;
@@ -1652,13 +1740,15 @@ export default function TacticalData(
         label={getPlayerDisplayLabel("you")}
         isGlowing={!props.isIntroActive && props.activeChar === "you"}
         isHitter={!props.isIntroActive && props.hitterId === "you"}
-        idleAction={playerIdleAction}
+        idleAction={serveRoles.youStance}
+        idlePhaseOffset={0.0}
         isCalmWalk={isCalmWalk}
         shotAction={shotTrigger.hitter === "you" ? shotTrigger.action : null}
         shotTriggerKey={shotTrigger.hitter === "you" ? shotTrigger.key : 0}
         moveSpeedMps={basePlayerMoveSpeed}
         snapImmediate={Boolean(props.isIntroLineup)}
         ballWorldPosRef={ballWorldPosRef}
+        overrideLookTargetPos={serveRoles.youLookOverride}
         trackBall={shouldTrackBall}
         onArrivedAtTarget={props.hitterId === "you" ? handleHitterArrived : undefined}
         onClick={() => props.onPlayerClick && props.onPlayerClick("you")}
@@ -1676,13 +1766,15 @@ export default function TacticalData(
         label={getPlayerDisplayLabel("partner")}
         isGlowing={!props.isIntroActive && props.activeChar === "partner"}
         isHitter={!props.isIntroActive && props.hitterId === "partner"}
-        idleAction={playerIdleAction}
+        idleAction={serveRoles.partnerStance}
+        idlePhaseOffset={1.7}
         isCalmWalk={isCalmWalk}
         shotAction={shotTrigger.hitter === "partner" ? shotTrigger.action : null}
         shotTriggerKey={shotTrigger.hitter === "partner" ? shotTrigger.key : 0}
         moveSpeedMps={basePlayerMoveSpeed}
         snapImmediate={Boolean(props.isIntroLineup)}
         ballWorldPosRef={ballWorldPosRef}
+        overrideLookTargetPos={serveRoles.partnerLookOverride}
         trackBall={shouldTrackBall}
         onArrivedAtTarget={props.hitterId === "partner" ? handleHitterArrived : undefined}
         onClick={() => props.onPlayerClick && props.onPlayerClick("partner")}
@@ -1700,7 +1792,8 @@ export default function TacticalData(
         label={getPlayerDisplayLabel("opp1")}
         isGlowing={!props.isIntroActive && props.activeChar === "opp1"}
         isHitter={!props.isIntroActive && props.hitterId === "opp1"}
-        idleAction={playerIdleAction}
+        idleAction={serveRoles.opp1Stance}
+        idlePhaseOffset={3.1}
         isCalmWalk={isCalmWalk}
         shotAction={shotTrigger.hitter === "opp1" ? shotTrigger.action : null}
         shotTriggerKey={shotTrigger.hitter === "opp1" ? shotTrigger.key : 0}
@@ -1708,6 +1801,7 @@ export default function TacticalData(
         moveSpeedMps={basePlayerMoveSpeed}
         snapImmediate={Boolean(props.isIntroLineup)}
         ballWorldPosRef={ballWorldPosRef}
+        overrideLookTargetPos={serveRoles.opp1LookOverride}
         trackBall={shouldTrackBall}
         onArrivedAtTarget={props.hitterId === "opp1" ? handleHitterArrived : undefined}
         hidePlayerLabels={props.hidePlayerLabels}
@@ -1723,7 +1817,8 @@ export default function TacticalData(
         label={getPlayerDisplayLabel("opp2")}
         isGlowing={!props.isIntroActive && props.activeChar === "opp2"}
         isHitter={!props.isIntroActive && props.hitterId === "opp2"}
-        idleAction={playerIdleAction}
+        idleAction={serveRoles.opp2Stance}
+        idlePhaseOffset={4.6}
         isCalmWalk={isCalmWalk}
         shotAction={shotTrigger.hitter === "opp2" ? shotTrigger.action : null}
         shotTriggerKey={shotTrigger.hitter === "opp2" ? shotTrigger.key : 0}
@@ -1731,6 +1826,7 @@ export default function TacticalData(
         moveSpeedMps={basePlayerMoveSpeed}
         snapImmediate={Boolean(props.isIntroLineup)}
         ballWorldPosRef={ballWorldPosRef}
+        overrideLookTargetPos={serveRoles.opp2LookOverride}
         trackBall={shouldTrackBall}
         onArrivedAtTarget={props.hitterId === "opp2" ? handleHitterArrived : undefined}
         hidePlayerLabels={props.hidePlayerLabels}
