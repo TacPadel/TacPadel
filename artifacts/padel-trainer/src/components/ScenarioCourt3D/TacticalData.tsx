@@ -729,23 +729,18 @@ const Real3DPlayer = memo(function Real3DPlayer({
 
       // Differenzierte Körper-Ausrichtung im Stand je nach Stance & Ballzone:
       if (idleAction === "serve_ready") {
-        // Aufschlag-Stance hat bereits eigene Hüft-Ausrichtung -> nur minimal zum Returner ausrichten
         const relYaw = canTrackTarget && ballFwd > 0.3 ? Math.atan2(ballLeft, ballFwd) : 0;
         desiredYaw = baseRotationY + THREE.MathUtils.clamp(relYaw * 0.18, -0.2, 0.2);
       } else if (canTrackTarget && ballHorizDist > 0.35) {
         const relYaw = Math.atan2(ballLeft, ballFwd);
         if (ballFwd >= 0.6) {
-          // Ball vor dem Spieler (Gegnerseite / Netz): Hüfte schließt leicht den Winkel (max ±24°)
           desiredYaw = baseRotationY + THREE.MathUtils.clamp(relYaw * 0.35, -0.42, 0.42);
         } else if (ballFwd >= -0.5) {
-          // Ball seitlich auf gleicher Höhe: stabil zum Netz bleiben, max ±24° mitdrehen
           desiredYaw = baseRotationY + THREE.MathUtils.clamp(relYaw * 0.26, -0.42, 0.42);
         } else if (toBallY >= 2.2) {
-          // Hoher Lob über den Kopf hinweg: halbseitig öffnen (~28°), um dem Lob nachzuschauen
           const behindBlend = THREE.MathUtils.clamp((-ballFwd - 0.5) / 2.0, 0.55, 1.0);
           desiredYaw = baseRotationY + shoulderSignRef.current * 0.48 * behindBlend;
         } else {
-          // Flacher Ball hinter dem Spieler (z. B. Partner spielt hinten): am Netz spielbereit bleiben (max ±15°)
           desiredYaw = baseRotationY + shoulderSignRef.current * 0.24;
         }
       } else {
@@ -999,6 +994,7 @@ export default function TacticalData(
   const ballWorldPosRef = useRef<THREE.Vector3>(new THREE.Vector3(0, 1.4, 0));
 
   const postPointWalkRef = useRef<boolean>(false);
+  const serveAlreadyPlayedRef = useRef<boolean>(false);
   const lastScoreRef = useRef<{
     player: number | string | undefined;
     ai: number | string | undefined;
@@ -1151,28 +1147,72 @@ export default function TacticalData(
     ? props.selectedPartnerZone
     : props.positions.partner;
 
-  // --- 2. ZENTRALE 3D-GLASS-PHYSIK FÜR DEN AKTIVEN BALL ---
+  // --- 2. ZENTRALE 3D-GLASS-PHYSIK & STRIKTE AUFSCHLAG-ERKENNUNG ---
   const isPointDecided = Boolean(
     props.turnResult === "perfect" || (props.turnResult && props.turnResult.startsWith("error"))
   );
 
   const activeBallTypeUpper = (props.positions.ball.type || "").toUpperCase();
-  const isServeSetup =
-    !props.hasSubmitted &&
-    !props.isTimerActive &&
-    (activeBallTypeUpper === "AUFSCHLAG" ||
-      activeBallTypeUpper === "PREPARE_SERVE" ||
-      activeBallTypeUpper === "SERVE");
+  const previewShotUpper = (props.previewShot || "").toUpperCase();
+  const ballStartSide = props.positions.ball.side || "left";
+  const ballTargetSide = ballStartSide === "left" ? "right" : "left";
 
-  if (
+  const scoreChanged =
     props.playerScore !== lastScoreRef.current.player ||
-    props.aiScore !== lastScoreRef.current.ai
-  ) {
+    props.aiScore !== lastScoreRef.current.ai;
+
+  if (scoreChanged) {
     if (lastScoreRef.current.player !== undefined || lastScoreRef.current.ai !== undefined) {
       postPointWalkRef.current = true;
     }
+    serveAlreadyPlayedRef.current = false;
     lastScoreRef.current = { player: props.playerScore, ai: props.aiScore };
   }
+
+  if (props.isIntroLineup || isPointDecided || activeBallTypeUpper === "PREPARE_SERVE") {
+    serveAlreadyPlayedRef.current = false;
+  }
+
+  const hitterIsPlayerTeam = props.hitterId === "you" || props.hitterId === "partner";
+  const hitterMatchesBallSide =
+    (hitterIsPlayerTeam && ballStartSide === "left") ||
+    (!hitterIsPlayerTeam && ballStartSide === "right");
+
+  // Prüft, ob das aktuell am Ball befindliche Team überhaupt das aufschlagende Team ist
+  const serveMatchesTeam =
+    typeof props.isPlayerTeamServe === "boolean"
+      ? props.isPlayerTeamServe
+        ? hitterIsPlayerTeam && ballStartSide === "left" && !props.isAiActive
+        : !hitterIsPlayerTeam && ballStartSide === "right"
+      : hitterMatchesBallSide && props.phase !== "ai_prepare";
+
+  // Sobald das annehmende Team am Ball ist, ist die Aufschlag-Phase für diesen Punkt vorbei
+  if (
+    typeof props.isPlayerTeamServe === "boolean" &&
+    !props.isIntroLineup &&
+    !isPointDecided &&
+    !serveMatchesTeam
+  ) {
+    serveAlreadyPlayedRef.current = true;
+  }
+
+  const ballTypeIsServe =
+    activeBallTypeUpper === "AUFSCHLAG" ||
+    activeBallTypeUpper === "PREPARE_SERVE" ||
+    activeBallTypeUpper === "SERVE";
+
+  const previewAllowsServe =
+    !previewShotUpper || previewShotUpper === "AUFSCHLAG" || previewShotUpper === "SERVE";
+
+  const isServeSetup =
+    !props.hasSubmitted &&
+    !props.isTimerActive &&
+    !isPointDecided &&
+    !serveAlreadyPlayedRef.current &&
+    ballTypeIsServe &&
+    previewAllowsServe &&
+    serveMatchesTeam;
+
   if (isPointDecided) {
     postPointWalkRef.current = true;
   } else if (props.hasSubmitted || props.isTimerActive) {
@@ -1192,8 +1232,6 @@ export default function TacticalData(
       ? "error"
       : "playable";
 
-  const ballStartSide = props.positions.ball.side || "left";
-  const ballTargetSide = ballStartSide === "left" ? "right" : "left";
   const ballStartPos = useMemo(
     () => getFrontPos3D(ballStartSide, props.positions.ball.zone),
     [ballStartSide, props.positions.ball.zone]
@@ -1337,7 +1375,7 @@ export default function TacticalData(
 
     if (props.isIntroLineup) return defaultResult;
 
-    // Im laufenden Ballwechsel (ohne Aufschlag): Netzspieler (Reihe 4/5) bekommen kompakte Netz-Stance
+    // Im laufenden Ballwechsel (kein Aufschlag): Reihe 1–3 bekommen immer die neue Grundhaltung ("idle"), Reihe 4–5 "net_ready"
     if (!isServeSetup) {
       const getRow = (zId: string) => parseInt(zId?.[1] || "2", 10);
       return {
@@ -1349,13 +1387,12 @@ export default function TacticalData(
       };
     }
 
-    // Aufschlag-Setup: Aufschläger, Netzpartner, diagonaler Return-Spieler (tiefe Hocke) & Return-Partner
+    // Echter Aufschlag: nur der Aufschläger bekommt serve_ready, sein Partner net_ready, diagonaler Returner return_ready
     const serverId = props.hitterId;
     const isPlayerTeamServing = serverId === "you" || serverId === "partner";
 
     if (isPlayerTeamServing) {
       const serverPos = serverId === "you" ? youPos : partnerPos;
-      // Diagonal gegenüberliegender Gegner nimmt den Aufschlag an
       const distOpp1X = Math.abs(opp1Pos.x - serverPos.x);
       const distOpp2X = Math.abs(opp2Pos.x - serverPos.x);
       const oppReturner: "opp1" | "opp2" = distOpp2X >= distOpp1X ? "opp2" : "opp1";
@@ -1367,7 +1404,6 @@ export default function TacticalData(
         partnerStance: (serverId === "partner" ? "serve_ready" : "net_ready") as IdleStanceAction,
         opp1Stance: (oppReturner === "opp1" ? "return_ready" : "idle") as IdleStanceAction,
         opp2Stance: (oppReturner === "opp2" ? "return_ready" : "idle") as IdleStanceAction,
-        // Aufschläger & sein Netzpartner schauen nach vorne Richtung gegnerischen Returner (nie nach hinten!)
         youLookOverride: returnerLookPt,
         partnerLookOverride: returnerLookPt,
         opp1LookOverride: null,
@@ -1375,7 +1411,6 @@ export default function TacticalData(
       };
     } else {
       const serverPos = serverId === "opp1" ? opp1Pos : opp2Pos;
-      // Diagonal gegenüberliegender eigener Spieler geht tief in die Return-Hocke
       const distYouX = Math.abs(youPos.x - serverPos.x);
       const distPartnerX = Math.abs(partnerPos.x - serverPos.x);
       const ownReturner: "you" | "partner" = distPartnerX > distYouX ? "partner" : "you";
