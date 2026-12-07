@@ -17,6 +17,9 @@ import {
 export type PlayerAction =
   | "a_pose"
   | "idle"
+  | "return_ready"
+  | "serve_ready"
+  | "net_ready"
   | "relaxed"
   | "walk"
   | "run"
@@ -49,6 +52,9 @@ type ShotAction = Exclude<
   PlayerAction,
   | "a_pose"
   | "idle"
+  | "return_ready"
+  | "serve_ready"
+  | "net_ready"
   | "relaxed"
   | "walk"
   | "run"
@@ -206,6 +212,81 @@ const IDLE_POSE: BonePoseSpec = {
   },
 };
 
+// --- TIEFE RETURN-HOCKE (ANNEHMENDER SPIELER BEI GEGNERISCHEM AUFSCHLAG) ---
+const RETURN_READY_POSE: BonePoseSpec = {
+  hipsY: -0.17,
+  bones: {
+    Hips: [12, 0, 0],
+    Spine: [15, 0, 0],
+    Spine1: [9, 0, 0],
+    Spine2: [4, 0, 0],
+    Neck: [-10, 0, 0],
+    Head: [-14, 0, 0],
+    LeftUpLeg: [-36, 0, 12],
+    LeftLeg: [62, 0, 0],
+    LeftFoot: [-24, 0, 0],
+    RightUpLeg: [-36, 0, -12],
+    RightLeg: [62, 0, 0],
+    RightFoot: [-24, 0, 0],
+    RightArm: [-50, 46, 2],
+    RightForeArm: [16, 54, -36],
+    RightHand: [20, 4, 4],
+    LeftArm: [-54, -48, -8],
+    LeftForeArm: [10, -54, 46],
+    LeftHand: [14, 0, -6],
+  },
+};
+
+// --- AUFSCHLAG-BEREITSCHAFT (KONZENTRIERT, LEICHT SEITLICH AUFGEDREHT) ---
+const SERVE_READY_POSE: BonePoseSpec = {
+  hipsY: -0.04,
+  bones: {
+    Hips: [4, -22, 0],
+    Spine: [6, -12, 0],
+    Spine1: [4, -6, 0],
+    Spine2: [2, 0, 0],
+    Neck: [-2, 10, 0],
+    Head: [-4, 24, 0],
+    LeftUpLeg: [-14, 8, 6],
+    LeftLeg: [22, 0, 0],
+    LeftFoot: [-8, 0, 0],
+    RightUpLeg: [-12, -10, -6],
+    RightLeg: [20, 0, 0],
+    RightFoot: [-8, 0, 0],
+    RightArm: [-20, 32, 8],
+    RightForeArm: [8, 48, -28],
+    RightHand: [10, 12, -4],
+    LeftArm: [-36, -24, 12],
+    LeftForeArm: [-26, -38, 38],
+    LeftHand: [8, 0, -4],
+  },
+};
+
+// --- NETZ-BEREITSCHAFT (KOMPAKT & SCHLÄGER HÖHER VOR DER BRUST FÜR VOLLEY-REAKTION) ---
+const NET_READY_POSE: BonePoseSpec = {
+  hipsY: -0.09,
+  bones: {
+    Hips: [7, 0, 0],
+    Spine: [10, 0, 0],
+    Spine1: [6, 0, 0],
+    Spine2: [2, 0, 0],
+    Neck: [-6, 0, 0],
+    Head: [-6, 0, 0],
+    LeftUpLeg: [-25, 0, 8],
+    LeftLeg: [42, 0, 0],
+    LeftFoot: [-15, 0, 0],
+    RightUpLeg: [-25, 0, -8],
+    RightLeg: [42, 0, 0],
+    RightFoot: [-15, 0, 0],
+    RightArm: [-48, 52, -4],
+    RightForeArm: [18, 52, -42],
+    RightHand: [20, 0, 4],
+    LeftArm: [-52, -52, -4],
+    LeftForeArm: [12, -54, 48],
+    LeftHand: [14, 0, -6],
+  },
+};
+
 // --- LOCKERER STAND (FÜR INTRO-AUFSTELLUNG: ARME LEICHT SEITLICH, SCHLÄGER SCHRÄG NACH INNEN) ---
 const RELAXED_POSE: BonePoseSpec = {
   hipsY: -0.01,
@@ -243,7 +324,7 @@ export const SHOT_ANIMATIONS: Record<ShotAction, ShotAnimationDef> = {
   serve: {
     duration: 1.2,
     frames: [
-      { at: 0.0, pose: IDLE_POSE },
+      { at: 0.0, pose: SERVE_READY_POSE },
       {
         at: 0.34,
         pose: {
@@ -1048,6 +1129,7 @@ export interface AnimatedPadelPlayerProps {
   rotationY?: number;
   scale?: number;
   showRacket?: boolean;
+  idlePhaseOffset?: number;
   lookAtRef?: React.MutableRefObject<PlayerLookOffsets | null>;
   onActionFinished?: () => void;
 }
@@ -1066,6 +1148,7 @@ export default function AnimatedPadelPlayer({
   rotationY = 0,
   scale = 1.15,
   showRacket = true,
+  idlePhaseOffset = 0,
   lookAtRef,
   onActionFinished,
 }: AnimatedPadelPlayerProps) {
@@ -1114,7 +1197,7 @@ export default function AnimatedPadelPlayer({
   const tmpQuatA = useMemo(() => new THREE.Quaternion(), []);
   const tmpQuatB = useMemo(() => new THREE.Quaternion(), []);
   const tmpTargetQuat = useMemo(() => new THREE.Quaternion(), []);
-  const tmpLookDeg = useMemo<DegVec3>(() => [0, 0, 0], []);
+  const tmpModDeg = useMemo<DegVec3>(() => [0, 0, 0], []);
 
   const resolvedRacketAsset = useMemo(() => {
     if (racketUrl) {
@@ -1207,12 +1290,10 @@ export default function AnimatedPadelPlayer({
       const sinA = vFingersChar.dot(new THREE.Vector3().crossVectors(vPalmChar, targetPalm));
       let rollRad = Math.atan2(sinA, cosA);
 
-      // Deadzone: Leo und bereits korrekt gedrehte Rigs bleiben 100 % unverändert
       if (Math.abs(rollRad) < THREE.MathUtils.degToRad(25)) {
         return null;
       }
 
-      // Bei ~180° anatomisch natürliche Supinationsrichtung (innen herum) erzwingen
       if (Math.abs(rollRad) > THREE.MathUtils.degToRad(150)) {
         rollRad = side === "Right" ? Math.abs(rollRad) : -Math.abs(rollRad);
       }
@@ -1227,7 +1308,6 @@ export default function AnimatedPadelPlayer({
         rollRad * 0.3
       );
 
-      // Exakte anatomische Handbasis im Hand-Lokalraum für Schläger-Mount & Fingerbeugung
       const invHandMat = handBone.matrixWorld.clone().invert();
       const getPosHandLocal = (bone: THREE.Bone) =>
         new THREE.Vector3().setFromMatrixPosition(bone.matrixWorld).applyMatrix4(invHandMat);
@@ -1303,7 +1383,6 @@ export default function AnimatedPadelPlayer({
         ? 1.15
         : WALK_FALLBACK_TIME_SCALE;
 
-    // Für "run" nur echten Running-Clip nutzen — sonst übernimmt der dynamische prozedurale Sprint
     runActionRef.current = exactRunClip ? mixer.clipAction(exactRunClip) : null;
 
     const rightHandBone = bonesMap.get("RightHand");
@@ -1470,7 +1549,7 @@ export default function AnimatedPadelPlayer({
     }
   }, [action, triggerKey, clonedScene]);
 
-  // 4. Render-Loop: Walk/Run-Mixer, prozeduraler Sprint/Seitwärtsschritt/Rückzug ODER Schläge + dynamischer Ball-Blick
+  // 4. Render-Loop: Walk/Run-Mixer, prozedurale Posen/Laufschritte/Schläge + dynamischer Ball-Blick
   useFrame((state, delta) => {
     const safeDelta = Math.min(delta, 0.05);
     const bonesMap = bonesMapRef.current;
@@ -1557,40 +1636,6 @@ export default function AnimatedPadelPlayer({
       out.copy(qRestLocal).multiply(tmpLocalDelta);
     };
 
-    const getDegWithLook = (
-      key: string,
-      baseDeg: DegVec3 | undefined,
-      yawWeight: number,
-      pitchWeight: number
-    ): DegVec3 | undefined => {
-      if (!look || (yawWeight === 0 && pitchWeight === 0)) return baseDeg;
-
-      let addPitch = 0;
-      let addYaw = 0;
-      if (key === "Spine") {
-        addPitch = look.spinePitch * 0.4 * pitchWeight;
-        addYaw = look.spineYaw * 0.6 * yawWeight;
-      } else if (key === "Spine1") {
-        addPitch = look.spinePitch * 0.6 * pitchWeight;
-        addYaw = look.spineYaw * 0.4 * yawWeight;
-      } else if (key === "Neck") {
-        addPitch = look.neckPitch * pitchWeight;
-        addYaw = look.neckYaw * yawWeight;
-      } else if (key === "Head") {
-        addPitch = look.headPitch * pitchWeight;
-        addYaw = look.headYaw * yawWeight;
-      } else {
-        return baseDeg;
-      }
-
-      if (Math.abs(addPitch) < 0.05 && Math.abs(addYaw) < 0.05) return baseDeg;
-
-      tmpLookDeg[0] = (baseDeg ? baseDeg[0] : 0) + addPitch;
-      tmpLookDeg[1] = (baseDeg ? baseDeg[1] : 0) + addYaw;
-      tmpLookDeg[2] = baseDeg ? baseDeg[2] : 0;
-      return tmpLookDeg;
-    };
-
     const applyRacketCarryOverlay = () => {
       if (!showRacket) return;
       const carryBones: Array<"RightArm" | "RightForeArm" | "RightHand"> = [
@@ -1613,7 +1658,6 @@ export default function AnimatedPadelPlayer({
       });
     };
 
-    // Sanftes Kopf-/Nacken-Overlay auch während GLB-Walk/Run-Clips (ohne Akkumulation)
     const applyMixerHeadLookOverlay = () => {
       if (!look) return;
       const mag =
@@ -1625,29 +1669,32 @@ export default function AnimatedPadelPlayer({
 
       const neckBone = bonesMap.get("Neck");
       if (neckBone) {
-        tmpLookDeg[0] = look.neckPitch;
-        tmpLookDeg[1] = look.neckYaw;
-        tmpLookDeg[2] = 0;
-        computeTargetBoneQuat("Neck", tmpLookDeg, tmpTargetQuat, false, false);
+        tmpModDeg[0] = look.neckPitch;
+        tmpModDeg[1] = look.neckYaw;
+        tmpModDeg[2] = 0;
+        computeTargetBoneQuat("Neck", tmpModDeg, tmpTargetQuat, false, false);
         neckBone.quaternion.slerp(tmpTargetQuat, 0.72);
       }
 
       const headBone = bonesMap.get("Head");
       if (headBone) {
-        tmpLookDeg[0] = look.headPitch;
-        tmpLookDeg[1] = look.headYaw;
-        tmpLookDeg[2] = 0;
-        computeTargetBoneQuat("Head", tmpLookDeg, tmpTargetQuat, false, false);
+        tmpModDeg[0] = look.headPitch;
+        tmpModDeg[1] = look.headYaw;
+        tmpModDeg[2] = 0;
+        computeTargetBoneQuat("Head", tmpModDeg, tmpTargetQuat, false, false);
         headBone.quaternion.slerp(tmpTargetQuat, 0.78);
       }
     };
 
     const blendAlpha = 1 - Math.exp(-safeDelta * 14);
     const tClock = state.clock.elapsedTime;
+    const tPersonal = tClock + idlePhaseOffset;
+
+    type BreatheMode = false | "ready" | "return_ready" | "serve_ready" | "net_ready" | "relaxed";
 
     const applyPose = (
       pose: BonePoseSpec,
-      breathe: false | "ready" | "relaxed",
+      breathe: BreatheMode,
       useGrip: boolean,
       applyHandAlign: boolean,
       customAlpha?: number,
@@ -1655,22 +1702,111 @@ export default function AnimatedPadelPlayer({
       lookPitchWeight: number = 0
     ) => {
       const alpha = customAlpha ?? blendAlpha;
+
+      // Dynamisches Federn & Gewichtsverlagern je nach Bereitschafts-Stance
+      let sway = 0;
+      let bounce = 0;
+      let hipShiftX = 0;
+      let hipBobY = 0;
+
+      if (breathe === "ready") {
+        sway = Math.sin(tPersonal * 1.75);
+        bounce = Math.sin(tPersonal * 3.5);
+        hipShiftX = sway * 0.022;
+        hipBobY = bounce * 0.017;
+      } else if (breathe === "return_ready") {
+        // Energetisches Split-Step-Wippen in tiefer Hocke
+        sway = Math.sin(tPersonal * 2.25);
+        bounce = Math.sin(tPersonal * 4.5);
+        hipShiftX = sway * 0.032;
+        hipBobY = bounce * 0.024;
+      } else if (breathe === "net_ready") {
+        sway = Math.sin(tPersonal * 2.0);
+        bounce = Math.sin(tPersonal * 4.0);
+        hipShiftX = sway * 0.024;
+        hipBobY = bounce * 0.018;
+      } else if (breathe === "serve_ready") {
+        sway = Math.sin(tPersonal * 1.15) * 0.45;
+        bounce = Math.sin(tPersonal * 2.2) * 0.6;
+        hipShiftX = sway * 0.01;
+        hipBobY = bounce * 0.01;
+      } else if (breathe === "relaxed") {
+        hipBobY = Math.sin(tPersonal * 1.8) * 0.007;
+      }
+
       const hips = bonesMap.get("Hips");
       if (hips) {
-        const bob =
-          breathe === "ready"
-            ? Math.sin(tClock * 3.4) * 0.014
-            : breathe === "relaxed"
-            ? Math.sin(tClock * 1.8) * 0.007
-            : 0;
         const restHips = restHipsPosRef.current;
-        hips.position.x = THREE.MathUtils.lerp(hips.position.x, restHips.x, alpha);
-        hips.position.y = THREE.MathUtils.lerp(hips.position.y, restHips.y + (pose.hipsY ?? 0) + bob, alpha);
+        hips.position.x = THREE.MathUtils.lerp(hips.position.x, restHips.x + hipShiftX, alpha);
+        hips.position.y = THREE.MathUtils.lerp(
+          hips.position.y,
+          restHips.y + (pose.hipsY ?? 0) + hipBobY,
+          alpha
+        );
         hips.position.z = THREE.MathUtils.lerp(hips.position.z, restHips.z, alpha);
       }
 
+      const isDynamicStance =
+        breathe === "ready" || breathe === "return_ready" || breathe === "net_ready";
+      const stanceAmp = breathe === "return_ready" ? 1.45 : breathe === "net_ready" ? 1.15 : 1.0;
+
       bonesMap.forEach((bone, key) => {
-        const effDeg = getDegWithLook(key, pose.bones[key], lookYawWeight, lookPitchWeight);
+        const baseDeg = pose.bones[key];
+        let addX = 0;
+        let addY = 0;
+        let addZ = 0;
+
+        if (isDynamicStance) {
+          if (key === "Hips") {
+            addX += bounce * 1.4 * stanceAmp;
+            addZ += sway * 2.2 * stanceAmp;
+          } else if (key === "Spine") {
+            addY += -sway * 2.2 * stanceAmp;
+            addZ += -sway * 1.6 * stanceAmp;
+          } else if (key === "LeftUpLeg") {
+            addX += -bounce * 2.2 * stanceAmp;
+            addZ += sway * 2.0 * stanceAmp;
+          } else if (key === "RightUpLeg") {
+            addX += -bounce * 2.2 * stanceAmp;
+            addZ += sway * 2.0 * stanceAmp;
+          } else if (key === "LeftLeg" || key === "RightLeg") {
+            addX += bounce * 4.0 * stanceAmp;
+          } else if (key === "RightArm" || key === "LeftArm") {
+            addX += bounce * 2.2 * stanceAmp;
+            addZ += sway * 1.4 * stanceAmp;
+          } else if (key === "RightForeArm" || key === "LeftForeArm") {
+            addX += -bounce * 1.8 * stanceAmp;
+          }
+        } else if (breathe === "serve_ready") {
+          if (key === "RightArm" || key === "LeftArm") {
+            addX += bounce * 1.5;
+          }
+        }
+
+        if (look && (lookYawWeight !== 0 || lookPitchWeight !== 0)) {
+          if (key === "Spine") {
+            addX += look.spinePitch * 0.4 * lookPitchWeight;
+            addY += look.spineYaw * 0.6 * lookYawWeight;
+          } else if (key === "Spine1") {
+            addX += look.spinePitch * 0.6 * lookPitchWeight;
+            addY += look.spineYaw * 0.4 * lookYawWeight;
+          } else if (key === "Neck") {
+            addX += look.neckPitch * lookPitchWeight;
+            addY += look.neckYaw * lookYawWeight;
+          } else if (key === "Head") {
+            addX += look.headPitch * lookPitchWeight;
+            addY += look.headYaw * lookYawWeight;
+          }
+        }
+
+        let effDeg = baseDeg;
+        if (Math.abs(addX) > 0.04 || Math.abs(addY) > 0.04 || Math.abs(addZ) > 0.04) {
+          tmpModDeg[0] = (baseDeg ? baseDeg[0] : 0) + addX;
+          tmpModDeg[1] = (baseDeg ? baseDeg[1] : 0) + addY;
+          tmpModDeg[2] = (baseDeg ? baseDeg[2] : 0) + addZ;
+          effDeg = tmpModDeg;
+        }
+
         computeTargetBoneQuat(key, effDeg, tmpTargetQuat, useGrip, applyHandAlign);
         bone.quaternion.slerp(tmpTargetQuat, alpha);
       });
@@ -1714,7 +1850,7 @@ export default function AnimatedPadelPlayer({
       return;
     }
 
-    // --- 2. AKTIVES RENNEN IM BALLWECHSEL (Nutzt Running-Clip oder prozeduralen Sprint) ---
+    // --- 2. AKTIVES RENNEN IM BALLWECHSEL ---
     if (action === "run") {
       if (runActionRef.current && mixerRef.current) {
         mixerRef.current.update(safeDelta * speed);
@@ -1752,7 +1888,7 @@ export default function AnimatedPadelPlayer({
       return;
     }
 
-    // --- 3. SEITWÄRTSSCHRITT / CHASSÉ IN DER GLEICHEN REIHE (Blick & Schläger bleiben zum Netz) ---
+    // --- 3. SEITWÄRTSSCHRITT / CHASSÉ IN DER GLEICHEN REIHE ---
     if (action === "sidestep_right" || action === "sidestep_left") {
       const movingRight = action === "sidestep_right";
       const leanSign = movingRight ? 1 : -1;
@@ -1796,7 +1932,7 @@ export default function AnimatedPadelPlayer({
       return;
     }
 
-    // --- 4. SEITWÄRTS-ZURÜCKLAUFEN IM PADEL-STIL (Blick & Oberkörper bleiben zum Netz/Ball gerichtet) ---
+    // --- 4. SEITWÄRTS-ZURÜCKLAUFEN IM PADEL-STIL ---
     if (action === "retreat_right" || action === "retreat_left") {
       const lookSign = action === "retreat_right" ? 1 : -1;
       const phase = tClock * 12.0 * speed;
@@ -1828,7 +1964,6 @@ export default function AnimatedPadelPlayer({
           RightHand: [14, 18, -6],
         },
       };
-      // Beim Zurücklaufen bleibt der Oberkörper-Winkel erhalten, der Kopf schaut aber dynamisch nach dem Ball/Lob
       applyPose(retreatPose, false, true, true, 1 - Math.exp(-safeDelta * 24), 0.25, 1.0);
       return;
     }
@@ -1840,6 +1975,21 @@ export default function AnimatedPadelPlayer({
 
     if (action === "relaxed") {
       applyPose(RELAXED_POSE, "relaxed", true, true);
+      return;
+    }
+
+    if (action === "return_ready") {
+      applyPose(RETURN_READY_POSE, "return_ready", true, true, undefined, 1.0, 1.0);
+      return;
+    }
+
+    if (action === "serve_ready") {
+      applyPose(SERVE_READY_POSE, "serve_ready", true, true, undefined, 0.28, 0.35);
+      return;
+    }
+
+    if (action === "net_ready") {
+      applyPose(NET_READY_POSE, "net_ready", true, true, undefined, 1.0, 1.0);
       return;
     }
 
