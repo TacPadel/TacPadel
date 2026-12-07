@@ -1,8 +1,9 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useMemo } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Canvas } from "@react-three/fiber";
 import { OrbitControls, AdaptiveDpr } from "@react-three/drei";
 import AnimatedPadelPlayer, { PlayerAction } from "./AnimatedPadelPlayer";
+import { getEquippedSkinId, resolveSkinAsset } from "../lib/loadout";
 import { useTranslation } from "../lib/i18n";
 
 type LocalizedText = {
@@ -11,10 +12,29 @@ type LocalizedText = {
   es: string;
 };
 
-type ShotCategory = "basics" | "baseline" | "net";
+type ShotCategory = "basics" | "footwork" | "baseline" | "net";
 type TimeoutHandle = ReturnType<typeof setTimeout>;
 
-export type ShotGuideId = Exclude<PlayerAction, "a_pose" | "walk">;
+export type ShotGuideId =
+  | "idle"
+  | "return_ready"
+  | "low_ready"
+  | "net_ready"
+  | "overhead_ready"
+  | "serve"
+  | "sidestep_right"
+  | "retreat_right"
+  | "run"
+  | "forehand"
+  | "backhand"
+  | "lob"
+  | "chiquita"
+  | "bajada"
+  | "volley"
+  | "block"
+  | "bandeja"
+  | "vibora"
+  | "smash";
 
 interface ShotGuideEntry {
   id: ShotGuideId;
@@ -27,31 +47,161 @@ interface ShotGuideEntry {
   mistake: LocalizedText;
 }
 
+const CONTINUOUS_GUIDE_IDS = new Set<ShotGuideId>([
+  "idle",
+  "return_ready",
+  "low_ready",
+  "net_ready",
+  "overhead_ready",
+  "sidestep_right",
+  "retreat_right",
+  "run",
+]);
+
+const DIRECTIONAL_GUIDE_IDS = new Set<ShotGuideId>([
+  "sidestep_right",
+  "retreat_right",
+]);
+
+const LOW_ADAPTABLE_SHOTS = new Set<ShotGuideId>([
+  "forehand",
+  "backhand",
+  "volley",
+  "block",
+  "lob",
+  "chiquita",
+]);
+
 const SHOT_GUIDES: ShotGuideEntry[] = [
+  // --- BASIS & HALTUNGEN ---
   {
     id: "idle",
     category: "basics",
     name: { de: "Grundstellung", en: "Ready Stance", es: "Posición base" },
     level: { de: "Basis", en: "Basic", es: "Básico" },
     when: {
-      de: "Vor jedem gegnerischen Schlag - sowohl an der Grundlinie als auch am Netz.",
-      en: "Before every opponent shot - both at the baseline and at the net.",
-      es: "Antes de cada golpe rival, tanto en el fondo como en la red.",
+      de: "Vor jedem gegnerischen Schlag - sowohl an der Grundlinie als auch im Halbfeld.",
+      en: "Before every opponent shot - both at the baseline and in mid-court.",
+      es: "Antes de cada golpe rival, tanto en el fondo como en media pista.",
     },
     technique: {
-      de: "Knie leicht gebeugt, Gewicht auf den Fußballen, Schläger im Continental-Griff hochkant vor der Brust, freie Hand stützt am Schlägerherz.",
-      en: "Knees slightly bent, weight on the balls of your feet, racket vertical in Continental grip at chest height, free hand supporting the throat.",
-      es: "Rodillas flexionadas, peso en las puntas, pala de canto delante del pecho con empuñadura continental y mano libre en el corazón.",
+      de: "Knie leicht gebeugt, aktiver Stand auf den Fußballen, Schläger im Continental-Griff hochkant vor der Brust, freie Hand stützt am Schlägerherz.",
+      en: "Knees slightly bent, active stance on the balls of your feet, racket vertical in Continental grip at chest height, free hand supporting the throat.",
+      es: "Rodillas flexionadas, apoyo activo en las puntas, pala de canto delante del pecho en empuñadura continental y mano libre en el corazón.",
     },
     tactic: {
-      de: "Verkürzt die Reaktionszeit für Vorhand, Rückhand und schnelle Volleys gleichermaßen.",
-      en: "Cuts reaction time equally for forehand, backhand, and fast net volleys.",
-      es: "Reduce el tiempo de reacción por igual para derecha, revés y voleas rápidas.",
+      de: "Verkürzt die Reaktionszeit für Vorhand, Rückhand und schnelle Richtungswechsel gleichermaßen.",
+      en: "Cuts reaction time equally for forehand, backhand, and rapid direction changes.",
+      es: "Reduce el tiempo de reacción por igual para derecha, revés y cambios rápidos de dirección.",
     },
     mistake: {
       de: "Schläger zu tief neben der Hüfte hängen lassen oder zu aufrecht auf den Fersen stehen.",
       en: "Dropping the racket down by the hip or standing upright on your heels.",
       es: "Dejar caer la pala junto a la cadera o quedarse rígido sobre los talones.",
+    },
+  },
+  {
+    id: "return_ready",
+    category: "basics",
+    name: { de: "Return-Hocke", en: "Return Stance", es: "Posición de resto" },
+    level: { de: "Basis", en: "Basic", es: "Básico" },
+    when: {
+      de: "Bei der Aufschlagannahme oder wenn du einen kontrollierten Abpraller von der Scheibe erwartest.",
+      en: "When receiving serve or reading a controlled rebound off the glass.",
+      es: "Al restar un saque o al esperar un rebote controlado en el cristal.",
+    },
+    technique: {
+      de: "Breiter Stand, Schwerpunkt deutlich tiefer als in der Grundstellung, leicht nach vorne gelehnt mit wachem Federn aus den Knien.",
+      en: "Wide base, center of gravity noticeably lower than normal ready stance, slight forward lean with active knee spring.",
+      es: "Base amplia, centro de gravedad más bajo que en la posición base, ligera inclinación adelante y flexión activa.",
+    },
+    tactic: {
+      de: "Ermöglicht einen explosiven ersten Schritt zur Seitenscheibe oder nach vorne gegen kurze Aufschläge.",
+      en: "Enables an explosive first step toward the side glass or forward against short serves.",
+      es: "Permite un primer paso explosivo hacia el cristal lateral o hacia adelante ante saques cortos.",
+    },
+    mistake: {
+      de: "Zu steif warten und erst reagieren, wenn der Ball schon abgesprungen ist.",
+      en: "Waiting too stiffly and reacting only after the ball has already bounced.",
+      es: "Esperar demasiado rígido y reaccionar solo después de que la bola haya botado.",
+    },
+  },
+  {
+    id: "low_ready",
+    category: "basics",
+    name: { de: "Tiefe Hocke", en: "Low Defense", es: "Defensa baja" },
+    level: { de: "Fortgeschritten", en: "Intermediate", es: "Intermedio" },
+    when: {
+      de: "Bei sehr flachen Bällen unter Kniehöhe - etwa nach einer Víbora, einem abfallenden Slice aus der Scheibe oder vor einer Chiquita.",
+      en: "For very low balls below knee height - such as a Víbora, a dropping slice off the glass, or setting up a Chiquita.",
+      es: "Para bolas muy bajas por debajo de la rodilla, como una víbora, un cortado tras el cristal o al preparar una chiquita.",
+    },
+    technique: {
+      de: "Tief aus den Beinen beugen statt nur den Rücken zu krümmen, Schlägerkopf ruhig und tief vor dem Körper führen.",
+      en: "Drop deeply through your legs rather than hunching your back, keeping the racket head calm and low in front.",
+      es: "Flexiona a fondo las piernas sin encorvar la espalda, manteniendo la cabeza de la pala baja y firme delante.",
+    },
+    tactic: {
+      de: "Nur wenn du unter den Ball kommst, kannst du trotz Druck noch sauber lobben oder flach gegenkontern.",
+      en: "Getting underneath the ball is the only way to lift a clean lob or soft counter under pressure.",
+      es: "Solo metiéndote por debajo de la bola podrás levantar un globo limpio o contragolpear bajo presión.",
+    },
+    mistake: {
+      de: "Mit gestreckten Beinen nach unten greifen und den Ball aus dem Handgelenk ins Netz schaufeln.",
+      en: "Reaching down with straight legs and scooping the ball into the net with the wrist.",
+      es: "Agacharse con las piernas estiradas y meter la bola en la red de muñeca.",
+    },
+  },
+  {
+    id: "net_ready",
+    category: "basics",
+    name: { de: "Netz-Stance", en: "Net Ready", es: "Guardia en red" },
+    level: { de: "Basis", en: "Basic", es: "Básico" },
+    when: {
+      de: "Sobald dein Team das Netz erobert hat oder du als Partner des Aufschlägers vorne stehst.",
+      en: "Whenever your team controls the net or when you stand up front as the server's partner.",
+      es: "Siempre que tu pareja domine la red o estés delante como compañero del sacador.",
+    },
+    technique: {
+      de: "Kompakter, stabiler Stand mit etwas höherem Schlägerkopf vor der Brust und beiden Händen eng am Griff.",
+      en: "Compact, balanced stance with the racket head held higher in front of the chest and both hands close.",
+      es: "Postura compacta y equilibrada con la pala más alta delante del pecho y ambas manos juntas.",
+    },
+    tactic: {
+      de: "Hält dich blitzschnell bereit für direkte Volleys und Reflex-Blocks auf Körperhöhe.",
+      en: "Keeps you instantly ready for punch volleys and chest-height reflex blocks.",
+      es: "Te mantiene listo al instante para voleas firmes y bloqueos reflejos al cuerpo.",
+    },
+    mistake: {
+      de: "Am Netz den Schläger zu tief tragen und dadurch von harten Bällen auf die Brust überrascht werden.",
+      en: "Carrying the racket too low at the net and getting jammed by fast chest-high shots.",
+      es: "Llevar la pala demasiado baja en la red y verse sorprendido por bolas rápidas al pecho.",
+    },
+  },
+  {
+    id: "overhead_ready",
+    category: "basics",
+    name: { de: "Überkopf-Setup", en: "Overhead Prep", es: "Armado aéreo" },
+    level: { de: "Fortgeschritten", en: "Intermediate", es: "Intermedio" },
+    when: {
+      de: "Sofort sobald ein gegnerischer Lob steigt oder ein hoher Rückscheiben-Rebound ein Bajada-Fenster öffnet.",
+      en: "The instant an opponent lob rises or a high back-glass rebound opens a Bajada window.",
+      es: "En cuanto sube un globo rival o un rebote alto en el cristal abre ventana de bajada.",
+    },
+    technique: {
+      de: "Sofort seitlich aufdrehen, Schläger hoch hinter die Schulter heben und mit der linken Hand aktiv zum Ball zeigen.",
+      en: "Turn sideways immediately, lift the racket high behind your shoulder, and point actively at the ball with your free hand.",
+      es: "Gírate de lado al instante, sube la pala detrás del hombro y señala activamente la bola con la mano libre.",
+    },
+    tactic: {
+      de: "Durch das frühe Laden behältst du bis zuletzt alle Optionen offen: Bandeja, Víbora, Smash oder Bajada.",
+      en: "Early loading keeps all options disguised until contact: Bandeja, Víbora, Smash, or Bajada.",
+      es: "El armado temprano mantiene ocultas todas tus opciones: bandeja, víbora, remate o bajada.",
+    },
+    mistake: {
+      de: "Frontal unter den Ball laufen und erst ausholen, wenn der Ball schon zu tief fällt.",
+      en: "Running square underneath the ball and loading only after it has dropped too low.",
+      es: "Correr de frente bajo la bola y armar tarde cuando ya ha caído demasiado.",
     },
   },
   {
@@ -80,6 +230,88 @@ const SHOT_GUIDES: ShotGuideEntry[] = [
       es: "Lanzar la bola hacia arriba en vez de soltarla o impactar por encima de la cintura.",
     },
   },
+
+  // --- BEINARBEIT ---
+  {
+    id: "sidestep_right",
+    category: "footwork",
+    name: { de: "Seitwärtsschritt", en: "Sidestep", es: "Paso lateral" },
+    level: { de: "Basis", en: "Basic", es: "Básico" },
+    when: {
+      de: "Wenn du in derselben Reihe seitlich verschiebst - etwa um am Netz die Mitte zu schließen oder außen abzudecken.",
+      en: "When shifting laterally along the same line - closing the center gap or covering the sideline at the net.",
+      es: "Al desplazarte lateralmente en la misma línea, cerrando el centro o cubriendo el paralelo en la red.",
+    },
+    technique: {
+      de: "Tief im Schwerpunkt bleiben, schnelle Chassé-Schritte ohne die Beine zu überkreuzen, Blick und Schläger bleiben voll zum Netz gerichtet.",
+      en: "Stay low with quick shuffle steps without crossing your feet, keeping eyes and racket square toward the net.",
+      es: "Mantén el centro de gravedad bajo con pasos laterales rápidos sin cruzar los pies, mirando siempre a la red.",
+    },
+    tactic: {
+      de: "Erlaubt blitzschnelles Abstoppen und sauberes Blocken, falls der Gegner überraschend auf deine alte Position spielt.",
+      en: "Lets you brake instantly and react cleanly if the opponent hits behind your movement.",
+      es: "Permite frenar al instante y reaccionar si el rival golpea a contrapié.",
+    },
+    mistake: {
+      de: "Sich seitlich komplett wegdrehen und dadurch die Schlägerbereitschaft vor dem Körper verlieren.",
+      en: "Turning fully sideways away from the net and losing ready racket position.",
+      es: "Girarse por completo de lado perdiendo la posición preparada de la pala.",
+    },
+  },
+  {
+    id: "retreat_right",
+    category: "footwork",
+    name: { de: "Seitwärts-Rückzug", en: "Sideways Retreat", es: "Retroceso lateral" },
+    level: { de: "Fortgeschritten", en: "Intermediate", es: "Intermedio" },
+    when: {
+      de: "Wenn du nach einem gegnerischen Lob vom Netz zurückweichst, um eine Bandeja, Víbora oder einen Scheibenball zu spielen.",
+      en: "When retreating from the net against a lob to set up a Bandeja, Víbora, or back-glass defense.",
+      es: "Al retroceder desde la red ante un globo para preparar una bandeja, víbora o defensa de cristal.",
+    },
+    technique: {
+      de: "Schultern seitlich aufdrehen und mit schnellen Seitwärts-Rückschritten absetzen, während Kopf und Augen permanent am Ball bleiben.",
+      en: "Open your shoulders sideways and backpedal with quick lateral steps while keeping head and eyes locked on the ball.",
+      es: "Abre los hombros de lado y retrocede con pasos laterales rápidos sin quitar la vista de la bola.",
+    },
+    tactic: {
+      de: "Verhindert unkontrolliertes Rückwärtsstolpern und bringt dich direkt in eine schlagbereite Seitenstellung.",
+      en: "Prevents off-balance backpedaling and lands you straight into a sideways hitting stance.",
+      es: "Evita perder el equilibrio hacia atrás y te deja ya perfilado para golpear.",
+    },
+    mistake: {
+      de: "Mit dem Rücken zum Netz weglaufen und den Ball erst im letzten Moment wiederfinden.",
+      en: "Turning your back completely to the net and losing track of the ball.",
+      es: "Dar la espalda por completo a la red perdiendo de vista la bola.",
+    },
+  },
+  {
+    id: "run",
+    category: "footwork",
+    name: { de: "Sprint & Tragegriff", en: "Court Sprint", es: "Carrera en pista" },
+    level: { de: "Basis", en: "Basic", es: "Básico" },
+    when: {
+      de: "Für weite Wege nach vorne ans Netz (z. B. nach Aufschlag oder Lob) oder beim schnellen Ablaufen langer diagonaler Bälle.",
+      en: "For covering longer distances forward to the net (after a serve or lob) or chasing down wide balls.",
+      es: "Para cubrir distancias largas hacia la red (tras saque o globo) o llegar a bolas abiertas.",
+    },
+    technique: {
+      de: "Aktive Vorlage, kraftvoller Abdruck aus den Beinen und den Schläger kompakt schräg nach innen vor dem Körper tragen.",
+      en: "Active forward lean, explosive leg drive, carrying the racket compactly angled inward in front of the torso.",
+      es: "Inclinación activa hacia adelante, impulso firme de piernas y pala recogida en diagonal delante del cuerpo.",
+    },
+    tactic: {
+      de: "Spart wertvolle Zehntelsekunden und lässt dich am Ziel direkt ohne Umweg in den Split-Step bremsen.",
+      en: "Saves crucial tenths of a second and lets you brake straight into a balanced split-step.",
+      es: "Ahorra décimas clave y permite frenar directamente en un split-step equilibrado.",
+    },
+    mistake: {
+      de: "Den Schläger flach wie ein Tablett vor sich herschieben oder wild neben dem Körper schlenkern.",
+      en: "Holding the racket flat like a tray or swinging it loosely out to the side while sprinting.",
+      es: "Llevar la pala plana como una bandeja o balancearla suelta al correr.",
+    },
+  },
+
+  // --- GRUNDLINIE ---
   {
     id: "forehand",
     category: "baseline",
@@ -91,9 +323,9 @@ const SHOT_GUIDES: ShotGuideEntry[] = [
       es: "Golpe base desde el fondo de pista o tras un rebote controlado en el cristal.",
     },
     technique: {
-      de: "Früh seitlich drehen, kompakt ausholen, Ball vor der vorderen Hüfte treffen und sauber nach vorne durchschwingen.",
-      en: "Turn sideways early, keep the backswing compact, strike in front of your lead hip, and finish smoothly forward.",
-      es: "Gira pronto de lado, preparación corta, impacta delante de la cadera y acompaña hacia adelante.",
+      de: "Früh seitlich drehen, kompakt ausholen, Ball vor der vorderen Hüfte treffen und bei tiefen Bällen aktiv aus den Knien mitgehen.",
+      en: "Turn sideways early, keep the backswing compact, strike in front of your lead hip, and bend deeper on low balls.",
+      es: "Gira pronto de lado, preparación corta, impacta delante de la cadera y flexiona más en bolas bajas.",
     },
     tactic: {
       de: "Druck rausnehmen, flach über das Netz spielen und den Gegner in unkomfortable Positionen zwingen.",
@@ -210,6 +442,8 @@ const SHOT_GUIDES: ShotGuideEntry[] = [
       es: "Acelerar cuando la bola ya ha caído demasiado o golpear desequilibrado hacia atrás.",
     },
   },
+
+  // --- NETZSPIEL ---
   {
     id: "volley",
     category: "net",
@@ -344,6 +578,7 @@ const SHOT_GUIDES: ShotGuideEntry[] = [
 
 const CATEGORY_DOT: Record<ShotCategory, string> = {
   basics: "bg-emerald-400",
+  footwork: "bg-purple-400",
   baseline: "bg-cyan-400",
   net: "bg-orange-400",
 };
@@ -391,8 +626,7 @@ export default function ShotBasicsLab3D({
   const ui = (de: string, en: string, es: string) =>
     lang === "en" ? en : lang === "es" ? es : de;
 
-  // Bei Direkt-Sprung aus dem Lexikon (playRequestKey > 0) direkt diesen Schlag aufklappen,
-  // beim normalen Öffnen bleibt zunächst alles kompakt zugeklappt
+  const [categoryFilter, setCategoryFilter] = useState<"all" | ShotCategory>("all");
   const [selectedId, setSelectedId] = useState<ShotGuideId>(
     playRequestKey > 0 ? initialShotId : "idle"
   );
@@ -406,6 +640,8 @@ export default function ShotBasicsLab3D({
   const [speed, setSpeed] = useState<0.35 | 1>(1);
   const [loopEnabled, setLoopEnabled] = useState<boolean>(false);
   const [autoRotate, setAutoRotate] = useState<boolean>(false);
+  const [lowBallMode, setLowBallMode] = useState<boolean>(false);
+  const [directionSide, setDirectionSide] = useState<"right" | "left">("right");
 
   const loopTimerRef = useRef<TimeoutHandle | null>(null);
 
@@ -415,11 +651,44 @@ export default function ShotBasicsLab3D({
       ? localStorage.getItem("tacpadel_racket_id") || "racket_starter"
       : "racket_starter");
 
+  const equippedSkinUrl = useMemo(() => {
+    try {
+      return resolveSkinAsset(getEquippedSkinId()).url;
+    } catch {
+      return "/meshy_player.glb";
+    }
+  }, []);
+
+  const visibleGuides = useMemo(
+    () =>
+      categoryFilter === "all"
+        ? SHOT_GUIDES
+        : SHOT_GUIDES.filter((g) => g.category === categoryFilter),
+    [categoryFilter]
+  );
+
   const activeGuide =
     SHOT_GUIDES.find((g) => g.id === selectedId) || SHOT_GUIDES[0];
   const expandedGuide = expandedId
     ? SHOT_GUIDES.find((g) => g.id === expandedId) || null
     : null;
+
+  const isContinuousSelected = CONTINUOUS_GUIDE_IDS.has(selectedId);
+  const isDirectionalSelected = DIRECTIONAL_GUIDE_IDS.has(selectedId);
+  const isLowAdaptableSelected = LOW_ADAPTABLE_SHOTS.has(selectedId);
+
+  const resolveAnimForGuide = (
+    guideId: ShotGuideId,
+    dir: "right" | "left"
+  ): PlayerAction => {
+    if (guideId === "sidestep_right") {
+      return dir === "left" ? "sidestep_left" : "sidestep_right";
+    }
+    if (guideId === "retreat_right") {
+      return dir === "left" ? "retreat_left" : "retreat_right";
+    }
+    return guideId;
+  };
 
   const clearLoopTimer = () => {
     if (loopTimerRef.current) {
@@ -437,43 +706,63 @@ export default function ShotBasicsLab3D({
   useEffect(() => {
     if (playRequestKey > 0) {
       clearLoopTimer();
+      setCategoryFilter("all");
       setSelectedId(initialShotId);
       setExpandedId(initialShotId);
-      setActiveAnim(initialShotId);
+      setActiveAnim(resolveAnimForGuide(initialShotId, directionSide));
       setTriggerKey((k) => k + 1);
     }
   }, [initialShotId, playRequestKey]);
 
-  const replayShot = (shotId: ShotGuideId) => {
+  const replayShot = (shotId: ShotGuideId, dir: "right" | "left" = directionSide) => {
     clearLoopTimer();
     setSelectedId(shotId);
-    setActiveAnim(shotId);
+    setActiveAnim(resolveAnimForGuide(shotId, dir));
     setTriggerKey((k) => k + 1);
   };
 
   const handleShotButtonClick = (shotId: ShotGuideId) => {
     if (expandedId === shotId) {
-      // Erneuter Klick auf denselben Schlag schließt die Erklärung
       clearLoopTimer();
       setExpandedId(null);
+      setSelectedId("idle");
       setActiveAnim("idle");
       return;
     }
 
-    // Neuer Schlag: Erklärung aufklappen und Animation sofort abspielen
     clearLoopTimer();
     setSelectedId(shotId);
     setExpandedId(shotId);
-    setActiveAnim(shotId);
+    if (!LOW_ADAPTABLE_SHOTS.has(shotId)) {
+      setLowBallMode(false);
+    }
+    setActiveAnim(resolveAnimForGuide(shotId, directionSide));
     setTriggerKey((k) => k + 1);
   };
 
+  const handleToggleDirection = () => {
+    const nextDir: "right" | "left" = directionSide === "right" ? "left" : "right";
+    setDirectionSide(nextDir);
+    if (isDirectionalSelected) {
+      setActiveAnim(resolveAnimForGuide(selectedId, nextDir));
+      setTriggerKey((k) => k + 1);
+    }
+  };
+
+  const handleToggleLowBall = () => {
+    const nextLow = !lowBallMode;
+    setLowBallMode(nextLow);
+    if (isLowAdaptableSelected) {
+      replayShot(selectedId);
+    }
+  };
+
   const handleActionFinished = () => {
-    if (selectedId === "idle") return;
+    if (CONTINUOUS_GUIDE_IDS.has(selectedId)) return;
     if (loopEnabled && expandedId === selectedId) {
       clearLoopTimer();
       loopTimerRef.current = setTimeout(() => {
-        setActiveAnim(selectedId);
+        setActiveAnim(resolveAnimForGuide(selectedId, directionSide));
         setTriggerKey((k) => k + 1);
       }, 450);
     } else {
@@ -487,10 +776,14 @@ export default function ShotBasicsLab3D({
       <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800/80">
         <div className="flex items-center gap-2">
           <span className="text-[10px] font-black uppercase tracking-[0.2em] text-cyan-400">
-            {ui("3D Schlag-Labor", "3D Shot Lab", "Laboratorio 3D")}
+            {ui("3D Schlag- & Bewegungs-Labor", "3D Shot & Footwork Lab", "Laboratorio 3D")}
           </span>
-          <span className="text-[9px] text-slate-500 font-bold hidden sm:inline">
-            {ui("Schlag wählen für Demo & Erklärung", "Tap a shot for demo & guide", "Elige un golpe para demo y guía")}
+          <span className="text-[9px] text-slate-400 font-bold hidden sm:inline">
+            {ui(
+              "Haltung, Beinarbeit oder Schlag für Demo wählen",
+              "Tap a stance, footwork or shot for demo",
+              "Elige postura, pasos o golpe para demo"
+            )}
           </span>
         </div>
 
@@ -510,7 +803,7 @@ export default function ShotBasicsLab3D({
             onClick={() => {
               const next = !loopEnabled;
               setLoopEnabled(next);
-              if (next && expandedId && expandedId !== "idle") {
+              if (next && expandedId && !CONTINUOUS_GUIDE_IDS.has(expandedId)) {
                 replayShot(expandedId);
               } else {
                 clearLoopTimer();
@@ -541,32 +834,65 @@ export default function ShotBasicsLab3D({
       {/* 1. 3D-ANIMATIONSBOX (kompakt & sticky, bleibt beim Lesen im Fenster sichtbar) */}
       <div className="sticky top-2 z-20">
         <div className="w-full h-56 sm:h-72 bg-[#020408] rounded-xl border border-slate-800 shadow-[0_8px_24px_rgba(0,0,0,0.75)] relative overflow-hidden cursor-grab active:cursor-grabbing">
-          {/* Aktiver Schlag oben links */}
-          <div className="absolute top-2.5 left-2.5 z-10 pointer-events-none flex items-center gap-1.5">
+          {/* Aktiver Eintrag oben links */}
+          <div className="absolute top-2.5 left-2.5 z-10 pointer-events-none flex items-center gap-1.5 flex-wrap max-w-[80%]">
             <span className="px-2 py-0.5 rounded-md bg-[#050b18]/90 border border-cyan-500/40 text-[9px] font-black uppercase tracking-widest text-cyan-300">
               {tr(activeGuide.name)}
             </span>
             <span className="px-1.5 py-0.5 rounded-md bg-[#050b18]/85 border border-slate-700 text-[8px] font-bold uppercase tracking-wider text-slate-300">
               {tr(activeGuide.level)}
             </span>
+            {isLowAdaptableSelected && lowBallMode && (
+              <span className="px-1.5 py-0.5 rounded-md bg-amber-950/90 border border-amber-500/50 text-[8px] font-black uppercase tracking-wider text-amber-300">
+                {ui("Tiefe Hocke", "Low Crouch", "Baja")}
+              </span>
+            )}
           </div>
 
           {/* Hinweis unten links */}
           <div className="absolute bottom-2 left-2.5 z-10 pointer-events-none hidden sm:block">
-            <span className="text-[8px] font-bold uppercase tracking-wider text-slate-500">
+            <span className="text-[8px] font-bold uppercase tracking-wider text-slate-400">
               {ui("Ziehen zum Drehen | Zoomen möglich", "Drag to rotate | Zoom enabled", "Arrastra para girar | Zoom activo")}
             </span>
           </div>
 
-          {/* Kompakter Wiederholen-Button direkt in der Box */}
-          {selectedId !== "idle" && (
-            <button
-              onClick={() => replayShot(selectedId)}
-              className="absolute bottom-2 right-2.5 z-10 px-2.5 py-1 rounded-lg bg-cyan-600/90 hover:bg-cyan-500 border border-cyan-400/60 text-white text-[9px] font-black uppercase tracking-widest shadow-md transition-all"
-            >
-              {ui("Abspielen", "Replay", "Repetir")}
-            </button>
-          )}
+          {/* Kontext-Steuerung unten rechts (Tiefer Ball / L-R / Abspielen) */}
+          <div className="absolute bottom-2 right-2.5 z-10 flex items-center gap-1.5">
+            {isDirectionalSelected && (
+              <button
+                onClick={handleToggleDirection}
+                className="px-2.5 py-1 rounded-lg bg-purple-600/85 hover:bg-purple-500 border border-purple-400/60 text-white text-[9px] font-black uppercase tracking-widest shadow-md transition-all"
+              >
+                {directionSide === "right"
+                  ? ui("Richtung: Rechts ↔", "Dir: Right ↔", "Dir: Derecha ↔")
+                  : ui("Richtung: Links ↔", "Dir: Left ↔", "Dir: Izquierda ↔")}
+              </button>
+            )}
+
+            {isLowAdaptableSelected && (
+              <button
+                onClick={handleToggleLowBall}
+                className={`px-2.5 py-1 rounded-lg border text-[9px] font-black uppercase tracking-widest shadow-md transition-all ${
+                  lowBallMode
+                    ? "bg-amber-500 text-black border-amber-300"
+                    : "bg-slate-900/90 hover:bg-slate-800 border-amber-500/50 text-amber-300"
+                }`}
+              >
+                {lowBallMode
+                  ? ui("Tiefer Ball: AN", "Low Ball: ON", "Bola baja: SÍ")
+                  : ui("Tiefer Ball", "Low Ball", "Bola baja")}
+              </button>
+            )}
+
+            {!isContinuousSelected && (
+              <button
+                onClick={() => replayShot(selectedId)}
+                className="px-2.5 py-1 rounded-lg bg-cyan-600/90 hover:bg-cyan-500 border border-cyan-400/60 text-white text-[9px] font-black uppercase tracking-widest shadow-md transition-all"
+              >
+                {ui("Abspielen", "Replay", "Repetir")}
+              </button>
+            )}
+          </div>
 
           <Canvas
             dpr={lowPerfMode ? 0.8 : 1.25}
@@ -590,12 +916,13 @@ export default function ShotBasicsLab3D({
             <LabBoundary>
               <React.Suspense fallback={null}>
                 <AnimatedPadelPlayer
-                  modelUrl="/meshy_player.glb"
+                  modelUrl={equippedSkinUrl}
                   racketId={equippedRacketId}
                   action={activeAnim}
                   triggerKey={triggerKey}
                   speed={speed}
                   showRacket={true}
+                  targetHitHeight={isLowAdaptableSelected && lowBallMode ? 0.55 : null}
                   position={[0, -0.92, 0]}
                   scale={1.12}
                   onActionFinished={handleActionFinished}
@@ -617,28 +944,44 @@ export default function ShotBasicsLab3D({
         </div>
       </div>
 
-      {/* 2. KOMPAKTE SCHLAG-AUSWAHL DIREKT UNTER DER ANIMATIONSBOX */}
+      {/* 2. KATEGORIE-FILTER & SCHLAG-/HALTUNGS-AUSWAHL */}
       <div className="flex flex-col gap-2">
-        <div className="flex items-center justify-between text-[8px] font-bold uppercase tracking-widest text-slate-500 px-0.5">
-          <span>{ui("Schlag antippen zum Abspielen & Aufklappen", "Tap shot to play & expand", "Pulsa un golpe para ver y desplegar")}</span>
-          <div className="hidden sm:flex items-center gap-3">
-            <span className="flex items-center gap-1">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-              {ui("Basis", "Basics", "Base")}
-            </span>
-            <span className="flex items-center gap-1">
-              <span className="w-1.5 h-1.5 rounded-full bg-cyan-400" />
-              {ui("Grundlinie", "Baseline", "Fondo")}
-            </span>
-            <span className="flex items-center gap-1">
-              <span className="w-1.5 h-1.5 rounded-full bg-orange-400" />
-              {ui("Netz", "Net", "Red")}
-            </span>
+        <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
+          <div className="flex flex-wrap items-center gap-1">
+            {(
+              [
+                { id: "all", label: ui("Alle", "All", "Todos"), dot: null },
+                { id: "basics", label: ui("Haltungen", "Stances", "Posturas"), dot: CATEGORY_DOT.basics },
+                { id: "footwork", label: ui("Beinarbeit", "Footwork", "Pasos"), dot: CATEGORY_DOT.footwork },
+                { id: "baseline", label: ui("Grundlinie", "Baseline", "Fondo"), dot: CATEGORY_DOT.baseline },
+                { id: "net", label: ui("Netz", "Net", "Red"), dot: CATEGORY_DOT.net },
+              ] as const
+            ).map((cat) => {
+              const active = categoryFilter === cat.id;
+              return (
+                <button
+                  key={cat.id}
+                  onClick={() => setCategoryFilter(cat.id)}
+                  className={`px-2 py-1 rounded-md text-[8.5px] font-black uppercase tracking-wider border transition-all flex items-center gap-1 ${
+                    active
+                      ? "bg-cyan-600/30 border-cyan-400 text-white"
+                      : "bg-slate-900/70 border-slate-800 text-slate-300 hover:text-white hover:border-slate-600"
+                  }`}
+                >
+                  {cat.dot && <span className={`w-1.5 h-1.5 rounded-full ${cat.dot}`} />}
+                  <span>{cat.label}</span>
+                </button>
+              );
+            })}
           </div>
+
+          <span className="text-[8px] font-bold uppercase tracking-widest text-slate-400 hidden md:inline">
+            {ui("Antippen zum Abspielen & Aufklappen", "Tap to play & expand", "Pulsa para ver y desplegar")}
+          </span>
         </div>
 
-        <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-1.5">
-          {SHOT_GUIDES.map((item) => {
+        <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 gap-1.5">
+          {visibleGuides.map((item) => {
             const isOpen = expandedId === item.id;
             return (
               <button
@@ -647,14 +990,14 @@ export default function ShotBasicsLab3D({
                 className={`py-1.5 px-2 rounded-lg text-[9px] font-black uppercase tracking-wider border transition-all flex items-center justify-between gap-1 ${
                   isOpen
                     ? "bg-gradient-to-r from-cyan-600 to-blue-600 border-cyan-400 text-white shadow-[0_0_10px_rgba(6,182,212,0.35)]"
-                    : "bg-slate-900/90 border-slate-800 text-slate-300 hover:border-cyan-500/50 hover:text-white"
+                    : "bg-slate-900/90 border-slate-800 text-slate-200 hover:border-cyan-500/50 hover:text-white"
                 }`}
               >
                 <span className="flex items-center gap-1.5 truncate">
                   <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${CATEGORY_DOT[item.category]}`} />
                   <span className="truncate">{tr(item.name)}</span>
                 </span>
-                <span className={`text-[10px] leading-none shrink-0 ${isOpen ? "text-white" : "text-slate-500"}`}>
+                <span className={`text-[10px] leading-none shrink-0 ${isOpen ? "text-white" : "text-slate-400"}`}>
                   {isOpen ? "-" : "+"}
                 </span>
               </button>
@@ -663,7 +1006,7 @@ export default function ShotBasicsLab3D({
         </div>
       </div>
 
-      {/* 3. AUFKLAPPBARE ERKLÄRUNG (NUR SICHTBAR WENN EIN SCHLAG AKTIV AUFGEKLAPPT IST) */}
+      {/* 3. AUFKLAPPBARE ERKLÄRUNG (NUR SICHTBAR WENN EIN EINTRAG AKTIV AUFGEKLAPPT IST) */}
       <AnimatePresence initial={false}>
         {expandedGuide && (
           <motion.div
@@ -687,7 +1030,7 @@ export default function ShotBasicsLab3D({
                 </div>
 
                 <div className="flex items-center gap-1.5">
-                  {expandedGuide.id !== "idle" && (
+                  {!CONTINUOUS_GUIDE_IDS.has(expandedGuide.id) && (
                     <button
                       onClick={() => replayShot(expandedGuide.id)}
                       className="px-2.5 py-1 rounded-md bg-cyan-600/20 hover:bg-cyan-600 border border-cyan-500/40 text-cyan-300 hover:text-white text-[9px] font-black uppercase tracking-wider transition-all"
@@ -699,9 +1042,10 @@ export default function ShotBasicsLab3D({
                     onClick={() => {
                       clearLoopTimer();
                       setExpandedId(null);
+                      setSelectedId("idle");
                       setActiveAnim("idle");
                     }}
-                    className="px-2.5 py-1 rounded-md bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-400 hover:text-white text-[9px] font-black uppercase tracking-wider transition-all"
+                    className="px-2.5 py-1 rounded-md bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 hover:text-white text-[9px] font-black uppercase tracking-wider transition-all"
                   >
                     {ui("Schließen", "Close", "Cerrar")}
                   </button>
@@ -711,7 +1055,7 @@ export default function ShotBasicsLab3D({
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 <div className="flex flex-col gap-1">
                   <span className="text-[9px] font-black uppercase tracking-widest text-cyan-400">
-                    {ui("Wann spielen", "When to play", "Cuándo jugarlo")}
+                    {ui("Wann einsetzen", "When to use", "Cuándo usarlo")}
                   </span>
                   <p className="text-xs text-slate-200 leading-relaxed">
                     {tr(expandedGuide.when)}
@@ -720,7 +1064,7 @@ export default function ShotBasicsLab3D({
 
                 <div className="flex flex-col gap-1">
                   <span className="text-[9px] font-black uppercase tracking-widest text-emerald-400">
-                    {ui("Technik und Treffpunkt", "Technique and contact", "Técnica e impacto")}
+                    {ui("Technik und Haltung", "Technique and posture", "Técnica y postura")}
                   </span>
                   <p className="text-xs text-slate-200 leading-relaxed">
                     {tr(expandedGuide.technique)}
