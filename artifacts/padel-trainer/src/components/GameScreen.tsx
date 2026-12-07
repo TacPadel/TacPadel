@@ -1449,7 +1449,7 @@ export default function GameScreen() {
 
         // 280ms Schwung-Verzögerung (SHOT_IMPACT_DELAY_SEC) mit einrechnen
         const LAUNCH_DELAY_MS = 280;
-        let calcDuration = Math.round(physicsFlightMs * 1.45) + LAUNCH_DELAY_MS;
+        let calcDuration = Math.round(physicsFlightMs * 2.00) + LAUNCH_DELAY_MS;
 
         if (
           activeAiProfile.style === "aggressive" &&
@@ -1477,7 +1477,7 @@ export default function GameScreen() {
           calcDuration = Math.max(2300, Math.round(physicsFlightMs * 1.15) + LAUNCH_DELAY_MS);
         } else {
           // Mindestens 3.6s und garantiert mindestens so lang wie die reale 3D-Flugbahn + Schwung
-          calcDuration = Math.max(calcDuration, physicsFlightMs + LAUNCH_DELAY_MS + 350, 3600);
+          calcDuration = Math.max(calcDuration, physicsFlightMs + LAUNCH_DELAY_MS + 1200, 5400);
         }
 
         // ⚡ AGILITY-MODIFIKATOR: Gibt dir bis zu +12% mehr Reaktionszeit beim Timer
