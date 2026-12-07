@@ -1873,7 +1873,7 @@ export function resolveMatchIntercept(params: {
 
   const buildHit = (sample: TrajectorySample): MatchInterceptInfo => {
     const clampedHitPos = sample.pos.clone();
-    clampedHitPos.y = Math.max(0.55, Math.min(2.15, clampedHitPos.y));
+    clampedHitPos.y = Math.max(0.42, Math.min(2.45, clampedHitPos.y));
     return {
       canIntercept: true,
       interceptTime: sample.time,
@@ -1932,7 +1932,7 @@ export function resolveMatchIntercept(params: {
       if (s.segmentKind === "approach") {
         // Beim Aufschlag darf niemals per Volley geblockt werden
         if (isServe) return false;
-        return s.pos.y >= 0.85 && s.pos.y <= 2.15 && s.time >= minSprintTime;
+        return s.pos.y >= 0.38 && s.pos.y <= 2.48 && s.time >= minSprintTime;
       }
       if (s.segmentKind === "to_glass") {
         return s.pos.y >= 0.32 && s.pos.y <= 2.25;
@@ -1975,7 +1975,7 @@ export function resolveMatchIntercept(params: {
 
     if (s.segmentKind === "approach") {
       if (isServe) return false;
-      return s.pos.y >= 0.85 && s.pos.y <= 2.15 && s.time >= minSprintTime;
+      return s.pos.y >= 0.38 && s.pos.y <= 2.48 && s.time >= minSprintTime;
     }
     return s.pos.y >= 0.32 && s.pos.y <= 2.25;
   });
