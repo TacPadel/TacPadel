@@ -1703,41 +1703,40 @@ export default function AnimatedPadelPlayer({
     ) => {
       const alpha = customAlpha ?? blendAlpha;
 
-      // Dynamisches Federn & Gewichtsverlagern je nach Bereitschafts-Stance
-      let sway = 0;
-      let bounce = 0;
-      let hipShiftX = 0;
+      // Physikalisch korrektes Knie-Federn ohne Wippen: Füße bleiben flach & fest auf dem Court
+      let dip = 0; // positiv = minimal tiefer in die Knie
+      let microReady = 0; // ganz feines Oberkörper-/Schläger-Atmen
       let hipBobY = 0;
+      let kneeAmp = 0;
 
       if (breathe === "ready") {
-        sway = Math.sin(tPersonal * 1.75);
-        bounce = Math.sin(tPersonal * 3.5);
-        hipShiftX = sway * 0.022;
-        hipBobY = bounce * 0.017;
+        dip = Math.sin(tPersonal * 2.6);
+        microReady = Math.sin(tPersonal * 1.3);
+        kneeAmp = 0.85;
+        hipBobY = -dip * 0.011 * kneeAmp;
       } else if (breathe === "return_ready") {
-        // Energetisches Split-Step-Wippen in tiefer Hocke
-        sway = Math.sin(tPersonal * 2.25);
-        bounce = Math.sin(tPersonal * 4.5);
-        hipShiftX = sway * 0.032;
-        hipBobY = bounce * 0.024;
+        dip = Math.sin(tPersonal * 3.4);
+        microReady = Math.sin(tPersonal * 1.7);
+        kneeAmp = 1.15;
+        hipBobY = -dip * 0.013 * kneeAmp;
       } else if (breathe === "net_ready") {
-        sway = Math.sin(tPersonal * 2.0);
-        bounce = Math.sin(tPersonal * 4.0);
-        hipShiftX = sway * 0.024;
-        hipBobY = bounce * 0.018;
+        dip = Math.sin(tPersonal * 3.0);
+        microReady = Math.sin(tPersonal * 1.5);
+        kneeAmp = 0.95;
+        hipBobY = -dip * 0.011 * kneeAmp;
       } else if (breathe === "serve_ready") {
-        sway = Math.sin(tPersonal * 1.15) * 0.45;
-        bounce = Math.sin(tPersonal * 2.2) * 0.6;
-        hipShiftX = sway * 0.01;
-        hipBobY = bounce * 0.01;
+        dip = Math.sin(tPersonal * 1.8) * 0.45;
+        microReady = Math.sin(tPersonal * 0.9) * 0.5;
+        kneeAmp = 0.35;
+        hipBobY = -dip * 0.006;
       } else if (breathe === "relaxed") {
-        hipBobY = Math.sin(tPersonal * 1.8) * 0.007;
+        hipBobY = Math.sin(tPersonal * 1.8) * 0.005;
       }
 
       const hips = bonesMap.get("Hips");
       if (hips) {
         const restHips = restHipsPosRef.current;
-        hips.position.x = THREE.MathUtils.lerp(hips.position.x, restHips.x + hipShiftX, alpha);
+        hips.position.x = THREE.MathUtils.lerp(hips.position.x, restHips.x, alpha);
         hips.position.y = THREE.MathUtils.lerp(
           hips.position.y,
           restHips.y + (pose.hipsY ?? 0) + hipBobY,
@@ -1748,7 +1747,6 @@ export default function AnimatedPadelPlayer({
 
       const isDynamicStance =
         breathe === "ready" || breathe === "return_ready" || breathe === "net_ready";
-      const stanceAmp = breathe === "return_ready" ? 1.45 : breathe === "net_ready" ? 1.15 : 1.0;
 
       bonesMap.forEach((bone, key) => {
         const baseDeg = pose.bones[key];
@@ -1757,29 +1755,27 @@ export default function AnimatedPadelPlayer({
         let addZ = 0;
 
         if (isDynamicStance) {
-          if (key === "Hips") {
-            addX += bounce * 1.4 * stanceAmp;
-            addZ += sway * 2.2 * stanceAmp;
-          } else if (key === "Spine") {
-            addY += -sway * 2.2 * stanceAmp;
-            addZ += -sway * 1.6 * stanceAmp;
-          } else if (key === "LeftUpLeg") {
-            addX += -bounce * 2.2 * stanceAmp;
-            addZ += sway * 2.0 * stanceAmp;
-          } else if (key === "RightUpLeg") {
-            addX += -bounce * 2.2 * stanceAmp;
-            addZ += sway * 2.0 * stanceAmp;
+          // Wenn dip > 0 (Hüfte sinkt): Oberschenkel -2°, Knie +4°, Sprunggelenk -2° -> Fußsohle bleibt 100 % stabil am Boden
+          if (key === "LeftUpLeg" || key === "RightUpLeg") {
+            addX += -dip * 2.0 * kneeAmp;
           } else if (key === "LeftLeg" || key === "RightLeg") {
-            addX += bounce * 4.0 * stanceAmp;
+            addX += dip * 4.0 * kneeAmp;
+          } else if (key === "LeftFoot" || key === "RightFoot") {
+            addX += -dip * 2.0 * kneeAmp;
+          } else if (key === "Spine") {
+            addX += dip * 0.7 * kneeAmp;
+            addY += microReady * 1.2 * kneeAmp;
           } else if (key === "RightArm" || key === "LeftArm") {
-            addX += bounce * 2.2 * stanceAmp;
-            addZ += sway * 1.4 * stanceAmp;
+            addX += -dip * 1.3 * kneeAmp;
+            addY += microReady * 1.1 * kneeAmp;
           } else if (key === "RightForeArm" || key === "LeftForeArm") {
-            addX += -bounce * 1.8 * stanceAmp;
+            addX += dip * 1.1 * kneeAmp;
           }
         } else if (breathe === "serve_ready") {
-          if (key === "RightArm" || key === "LeftArm") {
-            addX += bounce * 1.5;
+          if (key === "Spine") {
+            addX += -dip * 0.8;
+          } else if (key === "RightArm" || key === "LeftArm") {
+            addX += -dip * 1.4;
           }
         }
 
