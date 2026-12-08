@@ -1,7 +1,7 @@
 import React, { Suspense, useState, useEffect, useRef } from "react";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { OrbitControls, Html, Environment, Text } from "@react-three/drei";
-import * as THREE from "three"; 
+import * as THREE from "three";
 
 import { supabase } from "../lib/supabase";
 import Effects from "../components/ScenarioCourt3D/Effects";
@@ -14,10 +14,10 @@ export interface PlayerPositions {
   partner: string;
   opp1: string;
   opp2: string;
-  ball: { 
-    side: "left" | "right"; 
-    zone: string; 
-    type?: string; 
+  ball: {
+    side: "left" | "right";
+    zone: string;
+    type?: string;
   };
 }
 
@@ -29,20 +29,21 @@ export interface Props {
   bestZones: string[];
   acceptableZones?: string[];
   onZoneClick: (id: string) => void;
-  profiMode?: boolean; 
+  profiMode?: boolean;
   selectedLaufZone?: string | null;
   perfectLaufZone?: string | null;
   acceptableLaufZones?: string[];
   onLaufZoneClick?: (id: string) => void;
   previewShot?: string | null;
-  
-  feedbackMsg?: string | null; 
+
+  feedbackMsg?: string | null;
+  isCorrect?: boolean;
 
   activeChar: "you" | "partner" | "opp1" | "opp2";
   hitterId: "you" | "partner" | "opp1" | "opp2";
   selectedPartnerZone?: string | null;
   onPlayerClick?: (char: "you" | "partner") => void;
-  
+
   isTimerActive?: boolean;
   turnResult?: string | null;
   playerScore?: number | string;
@@ -52,7 +53,7 @@ export interface Props {
   isTimerPhase?: boolean;
   isPlayerTeamServe?: boolean;
 
-  courtState?: any; 
+  courtState?: any;
   gameOver?: boolean;
   showResultOverlay?: boolean;
   catchStatus?: string;
@@ -100,7 +101,7 @@ const MOTIVATION_KEYS: TranslationKey[] = [
 // ==========================================
 const getMarkingPosition = (zoneId: string, side: "left" | "right"): THREE.Vector3 => {
   if (!zoneId || zoneId.length < 2) return new THREE.Vector3(0, 0.02, 0);
-  
+
   const letter = zoneId[0].toUpperCase();
   const num = parseInt(zoneId[1]);
 
@@ -118,32 +119,32 @@ const getMarkingPosition = (zoneId: string, side: "left" | "right"): THREE.Vecto
   if (num === 4) z = 3.0;
   if (num === 5) z = 1.0;
 
-  if (side === "left") z = -z; 
+  if (side === "left") z = -z;
 
   let offsetX = 0;
-  if (letter === "A") offsetX = -0.35; 
+  if (letter === "A") offsetX = -0.35;
   if (letter === "B") offsetX = -0.15;
-  if (letter === "C") offsetX = 0.0;  
+  if (letter === "C") offsetX = 0.0;
   if (letter === "D") offsetX = 0.15;
-  if (letter === "E") offsetX = 0.35;  
+  if (letter === "E") offsetX = 0.35;
 
   let offsetZ = 0;
-  if (num === 1) offsetZ = 0.35; 
-  if (num === 2) offsetZ = 0.15; 
-  if (num === 3) offsetZ = 0.0;   
+  if (num === 1) offsetZ = 0.35;
+  if (num === 2) offsetZ = 0.15;
+  if (num === 3) offsetZ = 0.0;
   if (num === 4) offsetZ = -0.15;
-  if (num === 5) offsetZ = -0.35; 
+  if (num === 5) offsetZ = -0.35;
 
-  if (side === "left") offsetZ = -offsetZ; 
+  if (side === "left") offsetZ = -offsetZ;
 
   return new THREE.Vector3(x + offsetX, 0.02, z + offsetZ);
 };
 
-function StaticCourtMarkings({ level, profiMode }: { level: string, profiMode?: boolean }) {
-  const letters = ["A", "B", "C", "D", "E"]; 
+function StaticCourtMarkings({ level, profiMode }: { level: string; profiMode?: boolean }) {
+  const letters = ["A", "B", "C", "D", "E"];
   const zones: string[] = [];
-  
-  letters.forEach(letter => {
+
+  letters.forEach((letter) => {
     for (let i = 1; i <= 5; i++) {
       zones.push(`${letter}${i}`);
     }
@@ -154,26 +155,48 @@ function StaticCourtMarkings({ level, profiMode }: { level: string, profiMode?: 
 
   return (
     <group>
-      {showPlayerSide && zones.map((zone) => (
-        <Text key={`right-${zone}`} position={getMarkingPosition(zone, "right")} rotation={[-Math.PI / 2, 0, 0]} fontSize={0.45} color="#ffffff" fillOpacity={0.65} anchorX="center" anchorY="middle" material-toneMapped={false}>
-          {zone}
-        </Text>
-      ))}
-      {showOpponentSide && zones.map((zone) => {
-        const pos = getMarkingPosition(zone, "left");
-        pos.y = 0.03; 
-        return (
-          <Text key={`left-${zone}`} position={pos} rotation={[-Math.PI / 2, 0, 0]} fontSize={0.4} color="#ffffff" fillOpacity={0.75} anchorX="center" anchorY="middle" material-toneMapped={false}>
+      {showPlayerSide &&
+        zones.map((zone) => (
+          <Text
+            key={`right-${zone}`}
+            position={getMarkingPosition(zone, "right")}
+            rotation={[-Math.PI / 2, 0, 0]}
+            fontSize={0.45}
+            color="#ffffff"
+            fillOpacity={0.65}
+            anchorX="center"
+            anchorY="middle"
+            material-toneMapped={false}
+          >
             {zone}
           </Text>
-        );
-      })}
+        ))}
+      {showOpponentSide &&
+        zones.map((zone) => {
+          const pos = getMarkingPosition(zone, "left");
+          pos.y = 0.03;
+          return (
+            <Text
+              key={`left-${zone}`}
+              position={pos}
+              rotation={[-Math.PI / 2, 0, 0]}
+              fontSize={0.4}
+              color="#ffffff"
+              fillOpacity={0.75}
+              anchorX="center"
+              anchorY="middle"
+              material-toneMapped={false}
+            >
+              {zone}
+            </Text>
+          );
+        })}
     </group>
   );
 }
 
 // ==========================================
-// 2. SCHWEBENDE HOLOGRAMM-TEXTE 
+// 2. SCHWEBENDE HOLOGRAMM-TEXTE
 // ==========================================
 function FloatingPrompts({ level, profiMode, selectedZone, selectedLaufZone, hasSubmitted }: Props) {
   const { t } = useTranslation();
@@ -182,8 +205,8 @@ function FloatingPrompts({ level, profiMode, selectedZone, selectedLaufZone, has
 
   useFrame(({ clock }) => {
     const elapsed = clock.getElapsedTime();
-    const pulseOpacity = 0.6 + Math.sin(elapsed * 3) * 0.25; 
-    
+    const pulseOpacity = 0.6 + Math.sin(elapsed * 3) * 0.25;
+
     if (zielZoneRef.current) zielZoneRef.current.fillOpacity = pulseOpacity;
     if (laufZoneRef.current) laufZoneRef.current.fillOpacity = pulseOpacity;
   });
@@ -194,16 +217,16 @@ function FloatingPrompts({ level, profiMode, selectedZone, selectedLaufZone, has
   return (
     <group>
       {showZielzone && (
-        <Text 
-          ref={zielZoneRef} 
-          position={[0, 1.0, -4.5]} 
-          rotation={[-Math.PI / 4, 0, 0]} 
-          fontSize={0.6} 
-          color="#38bdf8" 
-          anchorX="center" 
-          anchorY="middle" 
-          letterSpacing={0.15} 
-          fontWeight="bold" 
+        <Text
+          ref={zielZoneRef}
+          position={[0, 1.0, -4.5]}
+          rotation={[-Math.PI / 4, 0, 0]}
+          fontSize={0.6}
+          color="#38bdf8"
+          anchorX="center"
+          anchorY="middle"
+          letterSpacing={0.15}
+          fontWeight="bold"
           material-toneMapped={false}
         >
           {t("sc25_select_target_zone")}
@@ -211,16 +234,16 @@ function FloatingPrompts({ level, profiMode, selectedZone, selectedLaufZone, has
       )}
 
       {showLaufziel && (
-        <Text 
-          ref={laufZoneRef} 
-          position={[0, 1.0, 4.5]} 
-          rotation={[-Math.PI / 4, 0, 0]} 
-          fontSize={0.6} 
-          color="#c084fc" 
-          anchorX="center" 
-          anchorY="middle" 
-          letterSpacing={0.15} 
-          fontWeight="bold" 
+        <Text
+          ref={laufZoneRef}
+          position={[0, 1.0, 4.5]}
+          rotation={[-Math.PI / 4, 0, 0]}
+          fontSize={0.6}
+          color="#c084fc"
+          anchorX="center"
+          anchorY="middle"
+          letterSpacing={0.15}
+          fontWeight="bold"
           material-toneMapped={false}
         >
           {t("sc25_select_run_zone")}
@@ -238,7 +261,7 @@ function HidePlayerLabels() {
   useEffect(() => {
     const hideInterval = setInterval(() => {
       scene.traverse((obj: any) => {
-        if (obj.text && typeof obj.text === 'string') {
+        if (obj.text && typeof obj.text === "string") {
           const txt = obj.text.toLowerCase().trim();
           if (HIDDEN_PLAYER_LABELS.has(txt)) {
             obj.visible = false;
@@ -260,10 +283,18 @@ function StadiumLEDScreen(props: Props) {
     if (props.hasSubmitted) {
       setMotivationKey(MOTIVATION_KEYS[Math.floor(Math.random() * MOTIVATION_KEYS.length)]);
 
-      // Prüft auf die Erfolgs-Texte in DE, EN und ES
+      // Wenn isCorrect explizit übergeben wurde, kein DOM-Fallback nötig
+      if (typeof props.isCorrect === "boolean") {
+        setDomSuccess(props.isCorrect);
+        return undefined;
+      }
+
       const checkDOM = () => {
         const text = document.body.textContent?.toUpperCase() || "";
         if (
+          text.includes("AUFGABE GELÖST") ||
+          text.includes("TASK SOLVED") ||
+          text.includes("TAREA COMPLETADA") ||
           text.includes("MISSION ERFOLGREICH") ||
           text.includes("MISSION ACCOMPLISHED") ||
           text.includes("MISIÓN CUMPLIDA") ||
@@ -280,15 +311,19 @@ function StadiumLEDScreen(props: Props) {
           setDomSuccess(true);
         }
       };
-      
-      checkDOM(); 
-      const timer = setTimeout(checkDOM, 100); 
-      return () => clearTimeout(timer);
+
+      checkDOM();
+      const timer1 = setTimeout(checkDOM, 100);
+      const timer2 = setTimeout(checkDOM, 2000);
+      return () => {
+        clearTimeout(timer1);
+        clearTimeout(timer2);
+      };
     } else {
       setDomSuccess(null);
       return undefined;
     }
-  }, [props.hasSubmitted, props.turnResult]);
+  }, [props.hasSubmitted, props.turnResult, props.isCorrect]);
 
   const localizedLevel =
     props.level === "Strategie"
@@ -298,56 +333,61 @@ function StadiumLEDScreen(props: Props) {
   let screenText = localizedLevel;
   let textColor = "text-white";
   let glowColor = "drop-shadow-[0_0_15px_rgba(14,165,233,0.6)]";
-  
+
   let subText = t("trainer_title").toUpperCase();
   let subTextColor = "text-sky-400";
-  let textSize = "text-3xl"; 
-  let textTransform = "uppercase"; 
+  let textSize = "text-3xl";
+  let textTransform = "uppercase";
 
   if (props.feedbackMsg) {
-    screenText = props.feedbackMsg; 
+    screenText = props.feedbackMsg;
     glowColor = "drop-shadow-[0_0_20px_rgba(239,68,68,0.8)]";
-    subText = t("sc25_tactic_correction"); 
+    subText = t("sc25_tactic_correction");
     subTextColor = "text-red-400";
-    textSize = screenText.length > 20 ? "text-[1.1rem] px-4 leading-relaxed" : "text-3xl"; 
+    textSize = screenText.length > 20 ? "text-[1.1rem] px-4 leading-relaxed" : "text-3xl";
     textTransform = "normal-case";
   } else if (props.hasSubmitted) {
-    const selZone = (props.selectedZone || "").trim().toUpperCase();
-    const selLauf = (props.selectedLaufZone || "").trim().toUpperCase();
-    const best = (props.bestZones || []).map(z => z.trim().toUpperCase());
-    const accept = (props.acceptableZones || []).map(z => z.trim().toUpperCase());
-    const perfLauf = (props.perfectLaufZone || "").trim().toUpperCase();
-    const acceptLauf = (props.acceptableLaufZones || []).map(z => z.trim().toUpperCase());
-    const currentLevel = (props.level || "").trim().toLowerCase();
-
     let isSuccess = false;
 
-    if (currentLevel === "laufrichtung") {
-      isSuccess = (perfLauf === selLauf) || acceptLauf.includes(selLauf);
-    } else if (props.profiMode) {
-      const needsTarget = best.length > 0 || accept.length > 0;
-      const needsLauf = perfLauf !== "" || acceptLauf.length > 0;
-      const targetOk = !needsTarget || best.includes(selZone) || accept.includes(selZone);
-      const laufOk = !needsLauf || perfLauf === selLauf || acceptLauf.includes(selLauf);
-      isSuccess = targetOk && laufOk;
-    } else if (currentLevel === "schlag") {
-      if (selZone && (best.includes(selZone) || accept.includes(selZone))) {
-        isSuccess = true;
-      } else {
-        const res = (props.turnResult || "").toLowerCase();
-        const hasError = res.startsWith("falsch") || 
-                         res.startsWith("leider") || 
-                         res.startsWith("schade") ||
-                         res.includes("falsche wahl") ||
-                         res.includes("nicht optimal");
-        isSuccess = !hasError && res.length > 0;
-      }
+    if (typeof props.isCorrect === "boolean") {
+      isSuccess = props.isCorrect;
     } else {
-      isSuccess = best.includes(selZone) || accept.includes(selZone);
-    }
+      const selZone = (props.selectedZone || "").trim().toUpperCase();
+      const selLauf = (props.selectedLaufZone || "").trim().toUpperCase();
+      const best = (props.bestZones || []).map((z) => z.trim().toUpperCase());
+      const accept = (props.acceptableZones || []).map((z) => z.trim().toUpperCase());
+      const perfLauf = (props.perfectLaufZone || "").trim().toUpperCase();
+      const acceptLauf = (props.acceptableLaufZones || []).map((z) => z.trim().toUpperCase());
+      const currentLevel = (props.level || "").trim().toLowerCase();
 
-    if (domSuccess === true) {
-      isSuccess = true;
+      if (currentLevel === "laufrichtung") {
+        isSuccess = perfLauf === selLauf || acceptLauf.includes(selLauf);
+      } else if (props.profiMode) {
+        const needsTarget = best.length > 0 || accept.length > 0;
+        const needsLauf = perfLauf !== "" || acceptLauf.length > 0;
+        const targetOk = !needsTarget || best.includes(selZone) || accept.includes(selZone);
+        const laufOk = !needsLauf || perfLauf === selLauf || acceptLauf.includes(selLauf);
+        isSuccess = targetOk && laufOk;
+      } else if (currentLevel === "schlag") {
+        if (selZone && (best.includes(selZone) || accept.includes(selZone))) {
+          isSuccess = true;
+        } else {
+          const res = (props.turnResult || "").toLowerCase();
+          const hasError =
+            res.startsWith("falsch") ||
+            res.startsWith("leider") ||
+            res.startsWith("schade") ||
+            res.includes("falsche wahl") ||
+            res.includes("nicht optimal");
+          isSuccess = !hasError && res.length > 0;
+        }
+      } else {
+        isSuccess = best.includes(selZone) || accept.includes(selZone);
+      }
+
+      if (domSuccess === true) {
+        isSuccess = true;
+      }
     }
 
     if (isSuccess) {
@@ -359,9 +399,9 @@ function StadiumLEDScreen(props: Props) {
     } else {
       screenText = props.turnResult ? props.turnResult : t("sc25_wrong_choice");
       glowColor = "drop-shadow-[0_0_20px_rgba(239,68,68,0.8)]";
-      subText = t("sc25_tactic_correction"); 
+      subText = t("sc25_tactic_correction");
       subTextColor = "text-red-400";
-      textSize = screenText.length > 20 ? "text-[1.1rem] px-4 leading-relaxed" : "text-3xl"; 
+      textSize = screenText.length > 20 ? "text-[1.1rem] px-4 leading-relaxed" : "text-3xl";
       textTransform = screenText.length > 20 ? "normal-case" : "uppercase";
     }
   }
@@ -390,13 +430,23 @@ export default function ScenarioCourt25(props: Props) {
   useEffect(() => {
     const fetchName = async () => {
       try {
-        const { data: { user } } = await supabase.auth.getUser();
+        const {
+          data: { user },
+        } = await supabase.auth.getUser();
         if (!user) {
           setPlayerName(t("guest_name"));
           return;
         }
-        let name = user?.user_metadata?.display_name || user?.user_metadata?.full_name || user?.email?.split('@')[0] || t("guest_name");
-        const { data: profileData } = await supabase.from('user_stats').select('display_name').eq('id', user.id).maybeSingle();
+        let name =
+          user?.user_metadata?.display_name ||
+          user?.user_metadata?.full_name ||
+          user?.email?.split("@")[0] ||
+          t("guest_name");
+        const { data: profileData } = await supabase
+          .from("user_stats")
+          .select("display_name")
+          .eq("id", user.id)
+          .maybeSingle();
         if (profileData?.display_name) name = profileData.display_name;
         setPlayerName(name);
       } catch (error) {
@@ -408,19 +458,19 @@ export default function ScenarioCourt25(props: Props) {
 
   useEffect(() => {
     const hideHtmlInterval = setInterval(() => {
-      const container = document.querySelector('.tactical-25-container');
+      const container = document.querySelector(".tactical-25-container");
       if (container) {
-        const elements = container.querySelectorAll('div, span');
-        elements.forEach(el => {
+        const elements = container.querySelectorAll("div, span");
+        elements.forEach((el) => {
           const txt = el.textContent?.trim().toLowerCase() || "";
-          
+
           if (HIDDEN_PLAYER_LABELS.has(txt)) {
-            (el as HTMLElement).style.display = 'none'; 
+            (el as HTMLElement).style.display = "none";
           }
-          
+
           if ((txt.includes("team") || txt.includes("equipo")) && txt.includes("tiebreak")) {
-            if (!el.querySelector('canvas') && !el.classList.contains('taktik-screen')) {
-              (el as HTMLElement).style.display = 'none';
+            if (!el.querySelector("canvas") && !el.classList.contains("taktik-screen")) {
+              (el as HTMLElement).style.display = "none";
             }
           }
         });
@@ -432,29 +482,41 @@ export default function ScenarioCourt25(props: Props) {
   return (
     <div className="relative w-full h-full bg-[#060913] overflow-hidden select-none tactical-25-container">
       <div className="absolute inset-0 w-full h-full z-0 pointer-events-auto min-h-[250px]">
-        <Canvas 
+        <Canvas
           dpr={[1, 1.5]}
-          camera={{ position: [0, 15.0, 20.0], fov: 52 }} 
-          gl={{ 
-            antialias: false, 
-            toneMapping: THREE.ACESFilmicToneMapping, 
-            toneMappingExposure: 1.0, 
-            powerPreference: "high-performance" 
+          camera={{ position: [0, 15.0, 20.0], fov: 52 }}
+          gl={{
+            antialias: false,
+            toneMapping: THREE.ACESFilmicToneMapping,
+            toneMappingExposure: 1.0,
+            powerPreference: "high-performance",
           }}
           className="w-full h-full"
         >
-          <color attach="background" args={['#010205']} />
-          <OrbitControls ref={controlsRef} enablePan={false} enableZoom={false} enableRotate={false} target={[0, 0, -2]} />
-          
+          <color attach="background" args={["#010205"]} />
+          <OrbitControls
+            ref={controlsRef}
+            enablePan={false}
+            enableZoom={false}
+            enableRotate={false}
+            target={[0, 0, -2]}
+          />
+
           <ambientLight intensity={0.1} color="#080d1e" />
           <directionalLight position={[0, 20, -10]} intensity={1.2} color="#ffffff" castShadow={false} />
           <Environment preset="city" environmentIntensity={0.5} />
 
-          <Suspense fallback={<Html center className="text-white text-xs font-bold tracking-widest uppercase">{t("court_loading_arena")}</Html>}>
+          <Suspense
+            fallback={
+              <Html center className="text-white text-xs font-bold tracking-widest uppercase">
+                {t("court_loading_arena")}
+              </Html>
+            }
+          >
             <Effects />
-            <CourtFloor 
-              serverId={props.hitterId} 
-              playerScore={props.playerScore} 
+            <CourtFloor
+              serverId={props.hitterId}
+              playerScore={props.playerScore}
               aiScore={props.aiScore}
               isAiActive={props.isAiActive}
               phase={props.phase}
@@ -462,12 +524,12 @@ export default function ScenarioCourt25(props: Props) {
               isPlayerTeamServe={props.isPlayerTeamServe}
               playerName={playerName}
               hideCrowd={true}
-            /> 
-            
+            />
+
             <StaticCourtMarkings level={props.level} profiMode={props.profiMode} />
-            
+
             <FloatingPrompts {...props} />
-            
+
             <StadiumLEDScreen {...props} />
 
             <HidePlayerLabels />
