@@ -572,7 +572,7 @@ export default function GameScreen() {
     : t("game_tiebreak");
 
   const [matchSeconds, setMatchSeconds] = useState<number>(0);
-  const matchSecondsRef = useRef(matchSeconds);
+  const matchSecondsRef = useRef<number>(0);
 
   const formatMatchTime = (totalSeconds: number) => {
     const m = Math.floor(totalSeconds / 60);
@@ -581,24 +581,20 @@ export default function GameScreen() {
   };
 
   useEffect(() => {
-    matchSecondsRef.current = matchSeconds;
-  }, [matchSeconds]);
-
-  useEffect(() => {
-    let interval: NodeJS.Timeout;
     if (
-      !gameOver &&
-      !isMenuOpen &&
-      !isTourOpen &&
-      !isShopOpen &&
-      isVisible &&
-      !showTutorial &&
-      !abandonWarning
+      gameOver ||
+      isMenuOpen ||
+      isTourOpen ||
+      isShopOpen ||
+      !isVisible ||
+      showTutorial ||
+      abandonWarning
     ) {
-      interval = setInterval(() => {
-        setMatchSeconds((prev) => prev + 1);
-      }, 1000);
+      return;
     }
+    const interval = setInterval(() => {
+      matchSecondsRef.current += 1;
+    }, 1000);
     return () => clearInterval(interval);
   }, [gameOver, isMenuOpen, isTourOpen, isShopOpen, isVisible, showTutorial, abandonWarning]);
 
@@ -1066,11 +1062,9 @@ export default function GameScreen() {
         });
       }
 
-      if (parsed.matchSeconds) {
-        setMatchSeconds(parsed.matchSeconds);
-      } else {
-        setMatchSeconds(0);
-      }
+      const loadedSeconds = Number(parsed.matchSeconds) || 0;
+      matchSecondsRef.current = loadedSeconds;
+      setMatchSeconds(loadedSeconds);
 
       if (staminaModeEnabled) {
         if (parsed.stamina) setStamina(parsed.stamina);
@@ -1136,6 +1130,7 @@ export default function GameScreen() {
 
     setPlayerScore(0);
     setAiScore(0);
+    matchSecondsRef.current = 0;
     setMatchSeconds(0);
     setGameOver(false);
     setShowGameOverUI(false);
@@ -1259,6 +1254,7 @@ export default function GameScreen() {
 
     setPlayerScore(0);
     setAiScore(0);
+    matchSecondsRef.current = 0;
     setMatchSeconds(0);
     setGameOver(false);
     setShowGameOverUI(false);
@@ -1476,7 +1472,7 @@ export default function GameScreen() {
           // Winner (z. B. Por 3) fliegt komplett durch, bevor das Overlay kommt
           calcDuration = Math.max(2300, Math.round(physicsFlightMs * 1.15) + LAUNCH_DELAY_MS);
         } else {
-          // Mindestens 3.6s und garantiert mindestens so lang wie die reale 3D-Flugbahn + Schwung
+          // Mindestens 5.4s und garantiert mindestens so lang wie die reale 3D-Flugbahn + Schwung
           calcDuration = Math.max(calcDuration, physicsFlightMs + LAUNCH_DELAY_MS + 1200, 5400);
         }
 
@@ -2812,6 +2808,7 @@ export default function GameScreen() {
       (newPlayerScore >= targetScore && newPlayerScore - newAiScore >= 2) ||
       (newAiScore >= targetScore && newAiScore - newPlayerScore >= 2)
     ) {
+      setMatchSeconds(matchSecondsRef.current);
       setGameOver(true);
       setPhase("player_planning");
 
