@@ -1,6 +1,6 @@
 import React, { Suspense, useState, useEffect, useRef } from "react";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
-import { OrbitControls, Html, Environment, Text } from "@react-three/drei";
+import { Html, Environment, Text } from "@react-three/drei";
 import * as THREE from "three";
 
 import { supabase } from "../lib/supabase";
@@ -64,27 +64,18 @@ export interface Props {
   onIntroFinished?: () => void;
 }
 
-const HIDDEN_PLAYER_LABELS = new Set([
-  "du",
-  "you",
-  "tú",
-  "partner",
-  "compañero",
-  "ki 1",
-  "ki 2",
-  "ai 1",
-  "ai 2",
-  "ia 1",
-  "ia 2",
-  "gegner 1",
-  "gegner 2",
-  "opponent 1",
-  "opponent 2",
-  "rival 1",
-  "rival 2",
-  "opp1",
-  "opp2",
-]);
+const isEcoModeEnabled = (): boolean => {
+  try {
+    const manualSetting = localStorage.getItem("tacpadel_low_perf");
+    if (manualSetting === "true") return true;
+    if (manualSetting === "false") return false;
+
+    const nav = navigator as any;
+    if (nav.deviceMemory && nav.deviceMemory <= 4) return true;
+    if (nav.hardwareConcurrency && nav.hardwareConcurrency <= 4) return true;
+  } catch (e) {}
+  return false;
+};
 
 const MOTIVATION_KEYS: TranslationKey[] = [
   "sc25_mot_1",
@@ -97,69 +88,78 @@ const MOTIVATION_KEYS: TranslationKey[] = [
 ];
 
 // ==========================================
-// 1. ZONEN-BERECHNUNG & RASTER
+// 1. VORGEFERTIGTE ZONEN-KOORDINATEN (KEINE RE-ALLOKATION PRO RENDER)
 // ==========================================
-const getMarkingPosition = (zoneId: string, side: "left" | "right"): THREE.Vector3 => {
-  if (!zoneId || zoneId.length < 2) return new THREE.Vector3(0, 0.02, 0);
+const MARKING_LETTERS = ["A", "B", "C", "D", "E"] as const;
 
+const computeMarkingTuple = (
+  zoneId: string,
+  side: "left" | "right",
+  y: number
+): [number, number, number] => {
   const letter = zoneId[0].toUpperCase();
-  const num = parseInt(zoneId[1]);
+  const num = parseInt(zoneId[1], 10);
 
   let x = 0;
   if (letter === "A") x = -4.0;
-  if (letter === "B") x = -2.0;
-  if (letter === "C") x = 0.0;
-  if (letter === "D") x = 2.0;
-  if (letter === "E") x = 4.0;
+  else if (letter === "B") x = -2.0;
+  else if (letter === "D") x = 2.0;
+  else if (letter === "E") x = 4.0;
 
   let z = 0;
   if (num === 1) z = 9.0;
-  if (num === 2) z = 7.0;
-  if (num === 3) z = 5.0;
-  if (num === 4) z = 3.0;
-  if (num === 5) z = 1.0;
+  else if (num === 2) z = 7.0;
+  else if (num === 3) z = 5.0;
+  else if (num === 4) z = 3.0;
+  else if (num === 5) z = 1.0;
 
   if (side === "left") z = -z;
 
   let offsetX = 0;
   if (letter === "A") offsetX = -0.35;
-  if (letter === "B") offsetX = -0.15;
-  if (letter === "C") offsetX = 0.0;
-  if (letter === "D") offsetX = 0.15;
-  if (letter === "E") offsetX = 0.35;
+  else if (letter === "B") offsetX = -0.15;
+  else if (letter === "D") offsetX = 0.15;
+  else if (letter === "E") offsetX = 0.35;
 
   let offsetZ = 0;
   if (num === 1) offsetZ = 0.35;
-  if (num === 2) offsetZ = 0.15;
-  if (num === 3) offsetZ = 0.0;
-  if (num === 4) offsetZ = -0.15;
-  if (num === 5) offsetZ = -0.35;
+  else if (num === 2) offsetZ = 0.15;
+  else if (num === 4) offsetZ = -0.15;
+  else if (num === 5) offsetZ = -0.35;
 
   if (side === "left") offsetZ = -offsetZ;
 
-  return new THREE.Vector3(x + offsetX, 0.02, z + offsetZ);
+  return [x + offsetX, y, z + offsetZ];
 };
 
-function StaticCourtMarkings({ level, profiMode }: { level: string; profiMode?: boolean }) {
-  const letters = ["A", "B", "C", "D", "E"];
-  const zones: string[] = [];
+const PRECOMPUTED_MARKINGS = MARKING_LETTERS.flatMap((letter) =>
+  [1, 2, 3, 4, 5].map((num) => {
+    const zone = `${letter}${num}`;
+    return {
+      zone,
+      rightPos: computeMarkingTuple(zone, "right", 0.02),
+      leftPos: computeMarkingTuple(zone, "left", 0.03),
+    };
+  })
+);
 
-  letters.forEach((letter) => {
-    for (let i = 1; i <= 5; i++) {
-      zones.push(`${letter}${i}`);
-    }
-  });
-
-  const showPlayerSide = level === "Schlag" || profiMode;
+const StaticCourtMarkings = React.memo(function StaticCourtMarkings({
+  level,
+  profiMode,
+}: {
+  level: string;
+  profiMode?: boolean;
+}) {
+  const showPlayerSide = level === "Schlag" || Boolean(profiMode);
   const showOpponentSide = level !== "Schlag";
 
   return (
     <group>
       {showPlayerSide &&
-        zones.map((zone) => (
+        PRECOMPUTED_MARKINGS.map(({ zone, rightPos }) => (
           <Text
             key={`right-${zone}`}
-            position={getMarkingPosition(zone, "right")}
+            position={rightPos}
             rotation={[-Math.PI / 2, 0, 0]}
             fontSize={0.45}
             color="#ffffff"
@@ -172,38 +172,56 @@ function StaticCourtMarkings({ level, profiMode }: { level: string; profiMode?: 
           </Text>
         ))}
       {showOpponentSide &&
-        zones.map((zone) => {
-          const pos = getMarkingPosition(zone, "left");
-          pos.y = 0.03;
-          return (
-            <Text
-              key={`left-${zone}`}
-              position={pos}
-              rotation={[-Math.PI / 2, 0, 0]}
-              fontSize={0.4}
-              color="#ffffff"
-              fillOpacity={0.75}
-              anchorX="center"
-              anchorY="middle"
-              material-toneMapped={false}
-            >
-              {zone}
-            </Text>
-          );
-        })}
+        PRECOMPUTED_MARKINGS.map(({ zone, leftPos }) => (
+          <Text
+            key={`left-${zone}`}
+            position={leftPos}
+            rotation={[-Math.PI / 2, 0, 0]}
+            fontSize={0.4}
+            color="#ffffff"
+            fillOpacity={0.75}
+            anchorX="center"
+            anchorY="middle"
+            material-toneMapped={false}
+          >
+            {zone}
+          </Text>
+        ))}
     </group>
   );
+});
+
+// Fixe Trainer-Kamera ohne laufende OrbitControls-Listener
+function StaticTrainerCamera() {
+  const { camera } = useThree();
+  useEffect(() => {
+    camera.position.set(0, 15.0, 20.0);
+    camera.lookAt(0, 0, -2);
+    camera.updateProjectionMatrix();
+  }, [camera]);
+  return null;
 }
 
 // ==========================================
 // 2. SCHWEBENDE HOLOGRAMM-TEXTE
 // ==========================================
-function FloatingPrompts({ level, profiMode, selectedZone, selectedLaufZone, hasSubmitted }: Props) {
+const FloatingPrompts = React.memo(function FloatingPrompts({
+  level,
+  profiMode,
+  selectedZone,
+  selectedLaufZone,
+  hasSubmitted,
+}: Pick<Props, "level" | "profiMode" | "selectedZone" | "selectedLaufZone" | "hasSubmitted">) {
   const { t } = useTranslation();
   const zielZoneRef = useRef<any>(null);
   const laufZoneRef = useRef<any>(null);
 
+  const showZielzone =
+    !selectedZone && !hasSubmitted && level !== "Schlag" && level !== "Laufrichtung";
+  const showLaufziel = Boolean(profiMode && !selectedLaufZone && !hasSubmitted);
+
   useFrame(({ clock }) => {
+    if (!showZielzone && !showLaufziel) return;
     const elapsed = clock.getElapsedTime();
     const pulseOpacity = 0.6 + Math.sin(elapsed * 3) * 0.25;
 
@@ -211,8 +229,7 @@ function FloatingPrompts({ level, profiMode, selectedZone, selectedLaufZone, has
     if (laufZoneRef.current) laufZoneRef.current.fillOpacity = pulseOpacity;
   });
 
-  const showZielzone = !selectedZone && !hasSubmitted && level !== "Schlag" && level !== "Laufrichtung";
-  const showLaufziel = profiMode && !selectedLaufZone && !hasSubmitted;
+  if (!showZielzone && !showLaufziel) return null;
 
   return (
     <group>
@@ -251,29 +268,11 @@ function FloatingPrompts({ level, profiMode, selectedZone, selectedLaufZone, has
       )}
     </group>
   );
-}
+});
 
 // ==========================================
-// 3. LED-PANEL & FILTER (ABSOLUT SYNCHRON ZUR UI)
+// 3. LED-PANEL (ABSOLUT SYNCHRON ZUR UI)
 // ==========================================
-function HidePlayerLabels() {
-  const { scene } = useThree();
-  useEffect(() => {
-    const hideInterval = setInterval(() => {
-      scene.traverse((obj: any) => {
-        if (obj.text && typeof obj.text === "string") {
-          const txt = obj.text.toLowerCase().trim();
-          if (HIDDEN_PLAYER_LABELS.has(txt)) {
-            obj.visible = false;
-          }
-        }
-      });
-    }, 200);
-    return () => clearInterval(hideInterval);
-  }, [scene]);
-  return null;
-}
-
 function StadiumLEDScreen(props: Props) {
   const { lang, t } = useTranslation();
   const [motivationKey, setMotivationKey] = useState<TranslationKey>("sc25_mot_1");
@@ -283,7 +282,6 @@ function StadiumLEDScreen(props: Props) {
     if (props.hasSubmitted) {
       setMotivationKey(MOTIVATION_KEYS[Math.floor(Math.random() * MOTIVATION_KEYS.length)]);
 
-      // Wenn isCorrect explizit übergeben wurde, kein DOM-Fallback nötig
       if (typeof props.isCorrect === "boolean") {
         setDomSuccess(props.isCorrect);
         return undefined;
@@ -411,8 +409,12 @@ function StadiumLEDScreen(props: Props) {
       <Html transform scale={0.78} className="pointer-events-none select-none taktik-screen">
         <div className="w-[400px] h-[200px] flex flex-col justify-center items-center bg-[#040914] border border-cyan-900/50 p-2 rounded-xl shadow-[0_10px_30px_rgba(0,0,0,0.5)] relative overflow-hidden">
           <div className="absolute top-0 left-0 w-full h-[1px] bg-gradient-to-r from-transparent via-cyan-500/80 to-transparent" />
-          <p className={`text-sm font-bold tracking-[0.2em] uppercase mb-3 ${subTextColor}`}>{subText}</p>
-          <h2 className={`${textSize} font-black text-center ${textColor} ${glowColor} ${textTransform}`}>{screenText}</h2>
+          <p className={`text-sm font-bold tracking-[0.2em] uppercase mb-3 ${subTextColor}`}>
+            {subText}
+          </p>
+          <h2 className={`${textSize} font-black text-center ${textColor} ${glowColor} ${textTransform}`}>
+            {screenText}
+          </h2>
         </div>
       </Html>
     </group>
@@ -425,7 +427,7 @@ function StadiumLEDScreen(props: Props) {
 export default function ScenarioCourt25(props: Props) {
   const { t } = useTranslation();
   const [playerName, setPlayerName] = useState(() => t("guest_name"));
-  const controlsRef = useRef<any>(null);
+  const [ecoMode, setEcoMode] = useState<boolean>(() => isEcoModeEnabled());
 
   useEffect(() => {
     const fetchName = async () => {
@@ -456,34 +458,11 @@ export default function ScenarioCourt25(props: Props) {
     fetchName();
   }, [t]);
 
-  useEffect(() => {
-    const hideHtmlInterval = setInterval(() => {
-      const container = document.querySelector(".tactical-25-container");
-      if (container) {
-        const elements = container.querySelectorAll("div, span");
-        elements.forEach((el) => {
-          const txt = el.textContent?.trim().toLowerCase() || "";
-
-          if (HIDDEN_PLAYER_LABELS.has(txt)) {
-            (el as HTMLElement).style.display = "none";
-          }
-
-          if ((txt.includes("team") || txt.includes("equipo")) && txt.includes("tiebreak")) {
-            if (!el.querySelector("canvas") && !el.classList.contains("taktik-screen")) {
-              (el as HTMLElement).style.display = "none";
-            }
-          }
-        });
-      }
-    }, 200);
-    return () => clearInterval(hideHtmlInterval);
-  }, []);
-
   return (
     <div className="relative w-full h-full bg-[#060913] overflow-hidden select-none tactical-25-container">
       <div className="absolute inset-0 w-full h-full z-0 pointer-events-auto min-h-[250px]">
         <Canvas
-          dpr={[1, 1.5]}
+          dpr={ecoMode ? 1.0 : [1, 1.5]}
           camera={{ position: [0, 15.0, 20.0], fov: 52 }}
           gl={{
             antialias: false,
@@ -491,16 +470,20 @@ export default function ScenarioCourt25(props: Props) {
             toneMappingExposure: 1.0,
             powerPreference: "high-performance",
           }}
+          onCreated={({ gl }) => {
+            gl.domElement.addEventListener(
+              "webglcontextlost",
+              (e) => {
+                e.preventDefault();
+                setEcoMode(true);
+              },
+              false
+            );
+          }}
           className="w-full h-full"
         >
           <color attach="background" args={["#010205"]} />
-          <OrbitControls
-            ref={controlsRef}
-            enablePan={false}
-            enableZoom={false}
-            enableRotate={false}
-            target={[0, 0, -2]}
-          />
+          <StaticTrainerCamera />
 
           <ambientLight intensity={0.1} color="#080d1e" />
           <directionalLight position={[0, 20, -10]} intensity={1.2} color="#ffffff" castShadow={false} />
@@ -524,16 +507,22 @@ export default function ScenarioCourt25(props: Props) {
               isPlayerTeamServe={props.isPlayerTeamServe}
               playerName={playerName}
               hideCrowd={true}
+              hideScoreboard={true}
             />
 
             <StaticCourtMarkings level={props.level} profiMode={props.profiMode} />
 
-            <FloatingPrompts {...props} />
+            <FloatingPrompts
+              level={props.level}
+              profiMode={props.profiMode}
+              selectedZone={props.selectedZone}
+              selectedLaufZone={props.selectedLaufZone}
+              hasSubmitted={props.hasSubmitted}
+            />
 
             <StadiumLEDScreen {...props} />
 
-            <HidePlayerLabels />
-            <TacticalData {...(props as any)} />
+            <TacticalData {...(props as any)} hidePlayerLabels={true} />
           </Suspense>
         </Canvas>
       </div>
