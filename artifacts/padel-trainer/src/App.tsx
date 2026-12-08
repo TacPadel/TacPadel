@@ -2534,6 +2534,7 @@ export default function App(): React.JSX.Element {
                         activeChar="you"
                         hitterId="you"
                         feedbackMsg={feedbackMsg}
+                        isCorrect={isFullyCorrect}
                       />
                     </div>
                   </div>
