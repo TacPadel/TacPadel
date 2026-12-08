@@ -623,6 +623,8 @@ const Real3DPlayer = memo(function Real3DPlayer({
     }
   }, [shotAction, shotTriggerKey]);
 
+  const isPreparingOverhead = idleAction === "overhead_ready";
+
   useFrame((_, delta) => {
     const group = groupRef.current;
     if (!group) return;
@@ -720,8 +722,8 @@ const Real3DPlayer = memo(function Real3DPlayer({
           Math.abs(forwardDist) <= 0.45 && Math.abs(rightDist) > 0.04;
         const isRetreating =
           !isSameRowSidestep &&
-          forwardDist < -0.45 &&
-          Math.abs(forwardDist) > Math.abs(rightDist) * 0.45;
+          forwardDist < -0.40 &&
+          Math.abs(forwardDist) > Math.abs(rightDist) * 0.42;
 
         if (isSameRowSidestep) {
           currentMoveMode = rightDist >= 0 ? "sidestep_right" : "sidestep_left";
@@ -732,9 +734,12 @@ const Real3DPlayer = memo(function Real3DPlayer({
             desiredYaw = baseRotationY;
           }
         } else if (isRetreating) {
-          currentMoveMode = rightDist >= -0.15 ? "retreat_right" : "retreat_left";
+          // Bei Überkopf-/Lob-Rückzug öffnet ein Rechtshänder immer die Schlaghand nach hinten (retreat_right)
+          currentMoveMode =
+            isPreparingOverhead || rightDist >= -0.25 ? "retreat_right" : "retreat_left";
+          // Harmonische ~55°-Öffnung (0.96 rad) -> passt ohne Bruch zu OVERHEAD_READY_POSE & Blick zum Netz
           desiredYaw =
-            currentMoveMode === "retreat_right" ? baseRotationY - 1.28 : baseRotationY + 1.28;
+            currentMoveMode === "retreat_right" ? baseRotationY - 0.96 : baseRotationY + 0.96;
         } else {
           currentMoveMode = "run";
           desiredYaw = Math.atan2(dx, dz);
@@ -768,7 +773,6 @@ const Real3DPlayer = memo(function Real3DPlayer({
 
       // Differenzierte Körper-Ausrichtung im Stand je nach Stance & Ballzone:
       if (idleAction === "serve_ready" || idleAction === "overhead_ready") {
-        // Eigene seitliche Hüft-Vorspannung in der Pose -> nur leicht zum Ziel nachführen
         const relYaw = canTrackTarget && ballFwd > 0.3 ? Math.atan2(ballLeft, ballFwd) : 0;
         desiredYaw = baseRotationY + THREE.MathUtils.clamp(relYaw * 0.18, -0.22, 0.22);
       } else if (canTrackTarget && ballHorizDist > 0.35) {
@@ -790,7 +794,7 @@ const Real3DPlayer = memo(function Real3DPlayer({
 
     if (modelYawRef.current) {
       const targetYaw = activeShotRef.current ? baseRotationY : desiredYaw;
-      const yawSpeed = movingNow ? 12 : 6.5;
+      const yawSpeed = movingNow ? 10.5 : 7.0;
       let diff = targetYaw - modelYawRef.current.rotation.y;
       while (diff > Math.PI) diff -= Math.PI * 2;
       while (diff < -Math.PI) diff += Math.PI * 2;
@@ -949,6 +953,7 @@ const Real3DPlayer = memo(function Real3DPlayer({
                 scale={COURT_PLAYER_SCALE}
                 showRacket
                 idlePhaseOffset={idlePhaseOffset}
+                prepareOverhead={isPreparingOverhead}
                 targetHitHeight={activeShot ? shotHitHeight : null}
                 lookAtRef={lookAtRef}
                 onActionFinished={() => {
@@ -972,6 +977,7 @@ const Real3DPlayer = memo(function Real3DPlayer({
               scale={COURT_PLAYER_SCALE}
               showRacket
               idlePhaseOffset={idlePhaseOffset}
+              prepareOverhead={isPreparingOverhead}
               targetHitHeight={activeShot ? shotHitHeight : null}
               lookAtRef={lookAtRef}
               onActionFinished={() => {
