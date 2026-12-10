@@ -35,8 +35,8 @@ import AnimatedPadelPlayer, {
 const LETTERS = ["A", "B", "C", "D", "E"];
 const NUMBERS = [1, 2, 3, 4, 5];
 
-/** TEST-SCHALTER: Markiert während des Gegnerballs alle gültigen Abfang-Felder (Grün = vor Scheibe, Gelb = beides, Orange = nach Scheibe) */
-const SHOW_INTERCEPT_DEBUG_ZONES = true;
+/** Bis unter 3000 TacScore werden gültige Abfang-Felder beim Gegnerball farblich markiert (ab 3000 aus) */
+const INTERCEPT_HINT_MAX_TACSCORE = 3000;
 
 /** Falls die GLBs in public/models/ liegen, hier "/models" eintragen */
 const MODEL_BASE_PATH = "";
@@ -1104,6 +1104,13 @@ export default function TacticalData(
   const allZoneIds = useMemo(() => LETTERS.flatMap((l) => NUMBERS.map((n) => `${l}${n}`)), []);
   const isLocked = props.hasSubmitted && !props.isTimerActive;
 
+  // Abfang-Feldhilfe nur unter 3000 TacScore, ab 3000 komplett aus
+  const showInterceptHints = Boolean(
+    !props.profiMode &&
+      typeof props.aiDifficulty === "number" &&
+      props.aiDifficulty < INTERCEPT_HINT_MAX_TACSCORE
+  );
+
   // Schlag-Animation beim Übergang hasSubmitted: false -> true für den aktiven Hitter auslösen
   const prevSubmittedRef = useRef<boolean>(props.hasSubmitted);
   const [shotTrigger, setShotTrigger] = useState<{
@@ -1725,10 +1732,10 @@ export default function TacticalData(
     opp2Pos,
   ]);
 
-  // --- 4b. DEBUG-MARKIERUNG ALLER GÜLTIGEN ABFANG-FELDER WÄHREND TIMER_RUNNING ---
-  const debugInterceptMap = useMemo(() => {
+  // --- 4b. ABFANG-FELDHILFE FÜR ANFÄNGER (< 3000 TACSCORE, AB 3000 AUS) ---
+  const interceptHintMap = useMemo(() => {
     const map = new Map<string, "before" | "after" | "both">();
-    if (!SHOW_INTERCEPT_DEBUG_ZONES || !props.isTimerActive || !activeMatchSim) {
+    if (!showInterceptHints || !props.isTimerActive || !activeMatchSim) {
       return map;
     }
 
@@ -1797,6 +1804,7 @@ export default function TacticalData(
 
     return map;
   }, [
+    showInterceptHints,
     props.isTimerActive,
     activeMatchSim,
     allZoneIds,
@@ -1939,9 +1947,9 @@ export default function TacticalData(
 
         const isSelectedYou = !isLocked && props.selectedLaufZone === zoneId;
         const isSelectedPartner = !isLocked && props.selectedPartnerZone === zoneId;
-        const debugStatus =
-          SHOW_INTERCEPT_DEBUG_ZONES && props.isTimerActive
-            ? debugInterceptMap.get(zoneId) || null
+        const hintStatus =
+          showInterceptHints && props.isTimerActive
+            ? interceptHintMap.get(zoneId) || null
             : null;
 
         const isSelectedLeftAfterSubmit =
@@ -1956,15 +1964,15 @@ export default function TacticalData(
         let emissiveLeft = 0;
         let opLeft = 0;
         if (!isLocked) {
-          if (debugStatus === "before") {
+          if (hintStatus === "before") {
             colorLeft = "#22c55e";
             emissiveLeft = 2.0;
             opLeft = 0.24;
-          } else if (debugStatus === "both") {
+          } else if (hintStatus === "both") {
             colorLeft = "#eab308";
             emissiveLeft = 2.2;
             opLeft = 0.28;
-          } else if (debugStatus === "after") {
+          } else if (hintStatus === "after") {
             colorLeft = "#f97316";
             emissiveLeft = hasBallHitGlass ? 3.0 : 2.0;
             opLeft = hasBallHitGlass ? 0.36 : 0.24;
