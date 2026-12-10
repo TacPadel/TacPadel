@@ -9,14 +9,14 @@ export default function Effects({ lowQuality = false }: { lowQuality?: boolean }
     >
       <Bloom
         mipmapBlur={true}
-        intensity={0.75}
-        luminanceThreshold={1.08}
-        luminanceSmoothing={0.15}
-        radius={0.48}
+        intensity={0.95}
+        luminanceThreshold={1.0}
+        luminanceSmoothing={0.18}
+        radius={0.55}
       />
 
       {/* @ts-ignore - Behebt den falschen TypeScript-Fehler in der Postprocessing-Bibliothek */}
-      <Vignette offset={0.1} darkness={0.6} />
+      <Vignette offset={0.22} darkness={0.38} />
     </EffectComposer>
   );
 }
