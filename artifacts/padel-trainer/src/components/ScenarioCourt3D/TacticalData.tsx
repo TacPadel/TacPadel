@@ -862,7 +862,9 @@ const Real3DPlayer = memo(function Real3DPlayer({
     ? Math.max(0.85, (moveSpeedMps / COURT_RUN_SPEED_MPS) * RUN_ANIMATION_SPEED)
     : RUN_ANIMATION_SPEED;
 
-  const isInteractive = onClick && !disabled;
+  // Nur der aktuell NICHT ausgewählte eigene Spieler braucht eine Hitbox (Oberkörper & Kopf).
+  // Beim bereits aktiven Spieler & bei Gegnern gehen alle Klicks direkt aufs Feld darunter durch.
+  const canSelectPlayer = Boolean(onClick && !disabled && !isGlowing);
 
   let baseColor = "#ef4444";
   if (type === "DU") baseColor = "#a855f7";
@@ -872,27 +874,7 @@ const Real3DPlayer = memo(function Real3DPlayer({
   const modelKey = modelUrl || partnerId || "default";
 
   return (
-    <group
-      ref={groupRef}
-      onClick={(e) => {
-        if (isInteractive) {
-          e.stopPropagation();
-          onClick();
-        }
-      }}
-      onPointerOver={(e) => {
-        if (isInteractive) {
-          e.stopPropagation();
-          document.body.style.cursor = "pointer";
-        }
-      }}
-      onPointerOut={(e) => {
-        if (isInteractive) {
-          e.stopPropagation();
-          document.body.style.cursor = "default";
-        }
-      }}
-    >
+    <group ref={groupRef}>
       <Ring args={[0.45, 0.5, 24]} rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.02, 0]}>
         <meshBasicMaterial color={baseColor} side={THREE.DoubleSide} transparent opacity={isGlowing ? 1 : 0.15} />
       </Ring>
@@ -987,10 +969,28 @@ const Real3DPlayer = memo(function Real3DPlayer({
         </PlayerModelErrorBoundary>
       </group>
 
-      <mesh position={[0, 1.6, 0]}>
-        <cylinderGeometry args={[0.45, 0.45, 3.2, 8]} />
-        <meshBasicMaterial transparent opacity={0} depthWrite={false} />
-      </mesh>
+      {/* Schmale Hitbox NUR auf Oberkörper & Kopf (y = 1.45 bis 2.45) für den inaktiven Mitspieler */}
+      {canSelectPlayer && (
+        <mesh
+          position={[0, 1.95, 0]}
+          onClick={(e) => {
+            e.stopPropagation();
+            document.body.style.cursor = "default";
+            onClick?.();
+          }}
+          onPointerOver={(e) => {
+            e.stopPropagation();
+            document.body.style.cursor = "pointer";
+          }}
+          onPointerOut={(e) => {
+            e.stopPropagation();
+            document.body.style.cursor = "default";
+          }}
+        >
+          <cylinderGeometry args={[0.34, 0.34, 1.0, 8]} />
+          <meshBasicMaterial transparent opacity={0} depthWrite={false} />
+        </mesh>
+      )}
 
       {!hidePlayerLabels && (
         <Html position={[0, 2.55, 0]} center style={{ pointerEvents: "none" }}>
