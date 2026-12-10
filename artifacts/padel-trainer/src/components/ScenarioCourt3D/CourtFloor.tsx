@@ -729,14 +729,14 @@ const CourtFloor = React.memo(function CourtFloor(props: ScoreboardProps) {
           if (isGlass) {
             child.material.envMapIntensity = 0.45;
           } else if (!isCourt) {
-            child.material.color = new THREE.Color("#020308");
+            child.material.color = new THREE.Color("#0c1322");
             child.material.roughness = 0.25;
-            child.material.metalness = 0.75;
-            child.material.envMapIntensity = 1.15;
+            child.material.metalness = 0.72;
+            child.material.envMapIntensity = 1.4;
           } else {
             child.material.roughness = 0.3;
             child.material.metalness = 0.1;
-            child.material.envMapIntensity = 0.9;
+            child.material.envMapIntensity = 0.95;
           }
         }
       });
