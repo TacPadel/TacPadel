@@ -408,7 +408,7 @@ function SpectatorCrowd({
   );
 }
 
-// --- SCHARFE 3D-LED-ANZEIGETAFEL MIT BLINKENDEM WINNER-MODUS ---
+// --- SCHARFE 3D-LED-ANZEIGETAFEL (SCOREBOARD + WINNER-BLINK + MATCH-ENDE SIEG/NIEDERLAGE) ---
 const Sharp3DScoreboard = React.memo(function Sharp3DScoreboard({
   lang,
   isSimulationMode,
@@ -428,6 +428,7 @@ const Sharp3DScoreboard = React.memo(function Sharp3DScoreboard({
   shotType,
   exitedCourt,
   isPlayerWinner,
+  gameOver,
 }: {
   lang: AppLanguage;
   isSimulationMode: boolean;
@@ -447,15 +448,37 @@ const Sharp3DScoreboard = React.memo(function Sharp3DScoreboard({
   shotType?: string;
   exitedCourt?: "por_3" | "por_4" | "return_over_net" | null;
   isPlayerWinner: boolean;
+  gameOver?: boolean;
 }) {
   const boardW = 7.6;
   const boardH = 3.8;
 
-  const isWinnerFlash = !isSimulationMode && turnResult === "perfect";
+  const isMatchOver = !isSimulationMode && Boolean(gameOver);
+  const didPlayerWinMatch = (Number(playerScore) || 0) > (Number(aiScore) || 0);
+  const isWinnerFlash = !isSimulationMode && !isMatchOver && turnResult === "perfect";
+  const isSpecialBanner = isMatchOver || isWinnerFlash;
+
   const sUpper = (shotType || "").toUpperCase();
   const isAce = sUpper === "AUFSCHLAG";
   const isPor3 = exitedCourt === "por_3";
   const isPor4 = exitedCourt === "por_4";
+
+  const matchOverAccent = didPlayerWinMatch ? "#34d399" : "#ef4444";
+  const matchOverBorder = didPlayerWinMatch ? "#facc15" : "#ef4444";
+  const matchOverHeadline = didPlayerWinMatch
+    ? lang === "en"
+      ? "VICTORY!"
+      : lang === "es"
+      ? "¡VICTORIA!"
+      : "GEWONNEN!"
+    : lang === "en"
+    ? "DEFEAT"
+    : lang === "es"
+    ? "DERROTA"
+    : "NIEDERLAGE";
+  const matchOverTopLabel = `${(didPlayerWinMatch ? userTeamName : aiTeamName).toUpperCase()}  •  ${matchTitle.toUpperCase()}`;
+  const matchOverFinalLabel =
+    lang === "en" ? "FINAL SCORE" : lang === "es" ? "RESULTADO FINAL" : "ENDSTAND";
 
   const winnerAccent = isPor3 || isPor4
     ? "#facc15"
@@ -490,11 +513,23 @@ const Sharp3DScoreboard = React.memo(function Sharp3DScoreboard({
     ? lang === "en"
       ? "OVER 4M BACK GLASS"
       : lang === "es"
-      ? "POR ENIMA DEL FONDO"
+      ? "POR ENCIMA DEL FONDO"
       : "ÜBER DIE 4M-WAND"
     : sUpper
     ? formatShotName(sUpper, lang).toUpperCase()
     : "";
+
+  const activeBgAccent = isMatchOver ? matchOverAccent : winnerAccent;
+  const frameColor = isMatchOver
+    ? matchOverBorder
+    : isWinnerFlash
+    ? winnerAccent
+    : "#06b6d4";
+  const sideFrameColor = isMatchOver
+    ? matchOverAccent
+    : isWinnerFlash
+    ? winnerAccent
+    : "#0e7490";
 
   const flashBgMatRef = useRef<THREE.MeshBasicMaterial>(null);
   const borderTopMatRef = useRef<THREE.MeshBasicMaterial>(null);
@@ -503,9 +538,11 @@ const Sharp3DScoreboard = React.memo(function Sharp3DScoreboard({
   const borderRightMatRef = useRef<THREE.MeshBasicMaterial>(null);
   const winnerGroupRef = useRef<THREE.Group>(null);
   const winnerHeadlineRef = useRef<any>(null);
+  const matchOverGroupRef = useRef<THREE.Group>(null);
+  const matchOverHeadlineRef = useRef<any>(null);
 
   useFrame(({ clock }) => {
-    if (!isWinnerFlash) {
+    if (!isSpecialBanner) {
       if (borderTopMatRef.current) borderTopMatRef.current.opacity = 1;
       if (borderBottomMatRef.current) borderBottomMatRef.current.opacity = 1;
       if (borderLeftMatRef.current) borderLeftMatRef.current.opacity = 1;
@@ -514,7 +551,40 @@ const Sharp3DScoreboard = React.memo(function Sharp3DScoreboard({
     }
 
     const t = clock.getElapsedTime();
-    // Starker Stadion-Blink-Rhythmus (~4 Hz)
+
+    if (isMatchOver) {
+      // Sieg: energisches Stadion-Pulsieren | Niederlage: ruhiger, dramatischer roter Puls
+      const freq = didPlayerWinMatch ? 9.5 : 4.2;
+      const wave = 0.5 + 0.5 * Math.sin(t * freq);
+      const borderPulse = didPlayerWinMatch
+        ? wave > 0.35
+          ? 1.0
+          : 0.3
+        : 0.35 + wave * 0.65;
+
+      if (flashBgMatRef.current) {
+        flashBgMatRef.current.opacity = didPlayerWinMatch
+          ? 0.1 + wave * 0.22
+          : 0.08 + wave * 0.16;
+      }
+      if (borderTopMatRef.current) borderTopMatRef.current.opacity = borderPulse;
+      if (borderBottomMatRef.current) borderBottomMatRef.current.opacity = borderPulse;
+      if (borderLeftMatRef.current) borderLeftMatRef.current.opacity = borderPulse;
+      if (borderRightMatRef.current) borderRightMatRef.current.opacity = borderPulse;
+
+      if (matchOverGroupRef.current) {
+        const s = didPlayerWinMatch ? 1.0 + wave * 0.055 : 1.0;
+        matchOverGroupRef.current.scale.set(s, s, 1);
+      }
+      if (matchOverHeadlineRef.current) {
+        matchOverHeadlineRef.current.fillOpacity = didPlayerWinMatch
+          ? 0.6 + wave * 0.4
+          : 0.65 + wave * 0.35;
+      }
+      return;
+    }
+
+    // Punkt-Winner-Flash (~4 Hz)
     const wave = 0.5 + 0.5 * Math.sin(t * 14);
     const pulseOn = wave > 0.32 ? 1.0 : 0.22;
 
@@ -535,9 +605,6 @@ const Sharp3DScoreboard = React.memo(function Sharp3DScoreboard({
     }
   });
 
-  const frameColor = isWinnerFlash ? winnerAccent : "#06b6d4";
-  const sideFrameColor = isWinnerFlash ? winnerAccent : "#0e7490";
-
   return (
     <group position={[0, 0, 0.06]}>
       {/* Tiefschwarzer LED-Hintergrund */}
@@ -546,13 +613,13 @@ const Sharp3DScoreboard = React.memo(function Sharp3DScoreboard({
         <meshBasicMaterial color="#030712" toneMapped={false} />
       </mesh>
 
-      {/* Blinkende Farbschicht bei Winner */}
-      {isWinnerFlash && (
+      {/* Blinkende Farbschicht bei Match-Ende oder Winner */}
+      {isSpecialBanner && (
         <mesh position={[0, 0, 0.005]}>
           <planeGeometry args={[boardW - 0.08, boardH - 0.08]} />
           <meshBasicMaterial
             ref={flashBgMatRef}
-            color={winnerAccent}
+            color={activeBgAccent}
             transparent
             opacity={0.2}
             toneMapped={false}
@@ -560,9 +627,9 @@ const Sharp3DScoreboard = React.memo(function Sharp3DScoreboard({
         </mesh>
       )}
 
-      {/* LED-Rahmen (blinkt bei Winner mit) */}
+      {/* LED-Rahmen (blinkt bei Match-Ende & Winner mit) */}
       <mesh position={[0, boardH / 2 - 0.03, 0.01]}>
-        <planeGeometry args={[boardW, isWinnerFlash ? 0.075 : 0.045]} />
+        <planeGeometry args={[boardW, isSpecialBanner ? 0.08 : 0.045]} />
         <meshBasicMaterial
           ref={borderTopMatRef}
           color={frameColor}
@@ -572,7 +639,7 @@ const Sharp3DScoreboard = React.memo(function Sharp3DScoreboard({
         />
       </mesh>
       <mesh position={[0, -boardH / 2 + 0.03, 0.01]}>
-        <planeGeometry args={[boardW, isWinnerFlash ? 0.075 : 0.03]} />
+        <planeGeometry args={[boardW, isSpecialBanner ? 0.08 : 0.03]} />
         <meshBasicMaterial
           ref={borderBottomMatRef}
           color={sideFrameColor}
@@ -582,7 +649,7 @@ const Sharp3DScoreboard = React.memo(function Sharp3DScoreboard({
         />
       </mesh>
       <mesh position={[-boardW / 2 + 0.03, 0, 0.01]}>
-        <planeGeometry args={[isWinnerFlash ? 0.075 : 0.03, boardH]} />
+        <planeGeometry args={[isSpecialBanner ? 0.08 : 0.03, boardH]} />
         <meshBasicMaterial
           ref={borderLeftMatRef}
           color={sideFrameColor}
@@ -592,7 +659,7 @@ const Sharp3DScoreboard = React.memo(function Sharp3DScoreboard({
         />
       </mesh>
       <mesh position={[boardW / 2 - 0.03, 0, 0.01]}>
-        <planeGeometry args={[isWinnerFlash ? 0.075 : 0.03, boardH]} />
+        <planeGeometry args={[isSpecialBanner ? 0.08 : 0.03, boardH]} />
         <meshBasicMaterial
           ref={borderRightMatRef}
           color={sideFrameColor}
@@ -627,6 +694,64 @@ const Sharp3DScoreboard = React.memo(function Sharp3DScoreboard({
             material-toneMapped={false}
           >
             {simLabel.toUpperCase()}
+          </Text>
+        </group>
+      ) : isMatchOver ? (
+        <group ref={matchOverGroupRef} position={[0, 0, 0.03]}>
+          <Text
+            position={[0, 1.24, 0]}
+            fontSize={0.26}
+            fontWeight="bold"
+            letterSpacing={0.14}
+            maxWidth={6.8}
+            textAlign="center"
+            color={didPlayerWinMatch ? "#fde047" : "#fca5a5"}
+            anchorX="center"
+            anchorY="middle"
+            material-toneMapped={false}
+          >
+            {matchOverTopLabel}
+          </Text>
+          <Text
+            ref={matchOverHeadlineRef}
+            position={[0, 0.32, 0]}
+            fontSize={0.9}
+            fontWeight="bold"
+            letterSpacing={0.12}
+            maxWidth={7.0}
+            textAlign="center"
+            color={matchOverAccent}
+            outlineWidth={0.025}
+            outlineColor="#000000"
+            anchorX="center"
+            anchorY="middle"
+            material-toneMapped={false}
+          >
+            {matchOverHeadline}
+          </Text>
+          <Text
+            position={[0, -0.66, 0]}
+            fontSize={0.8}
+            fontWeight="bold"
+            letterSpacing={0.08}
+            color="#ffffff"
+            anchorX="center"
+            anchorY="middle"
+            material-toneMapped={false}
+          >
+            {`${playerScore}  :  ${aiScore}`}
+          </Text>
+          <Text
+            position={[0, -1.34, 0]}
+            fontSize={0.22}
+            fontWeight="bold"
+            letterSpacing={0.22}
+            color="#94a3b8"
+            anchorX="center"
+            anchorY="middle"
+            material-toneMapped={false}
+          >
+            {matchOverFinalLabel}
           </Text>
         </group>
       ) : isWinnerFlash ? (
@@ -860,6 +985,7 @@ export interface ScoreboardProps {
   turnResult?: string | null;
   shotType?: string;
   exitedCourt?: "por_3" | "por_4" | "return_over_net" | null;
+  gameOver?: boolean;
 }
 
 const CourtFloor = React.memo(function CourtFloor(props: ScoreboardProps) {
@@ -886,6 +1012,7 @@ const CourtFloor = React.memo(function CourtFloor(props: ScoreboardProps) {
     turnResult = null,
     shotType,
     exitedCourt = null,
+    gameOver = false,
   } = props;
 
   const resolvedUserTeamName =
@@ -1006,6 +1133,7 @@ const CourtFloor = React.memo(function CourtFloor(props: ScoreboardProps) {
             shotType={shotType}
             exitedCourt={exitedCourt}
             isPlayerWinner={isPlayerWinner}
+            gameOver={gameOver}
           />
         )}
       </group>
