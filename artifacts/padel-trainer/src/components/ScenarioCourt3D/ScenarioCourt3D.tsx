@@ -311,7 +311,6 @@ function DynamicActionCamera({
     let speed = 2.5;
 
     if (isFinisher) {
-      // Bleibt sauber über der Rückwand (z=10) und hält Spieler + Court über dem Overlay
       targetPos.current.set(0, 9.5, 17.5);
       targetLook.current.set(0, -0.5, -3.5);
       speed = 1.6;
@@ -325,7 +324,6 @@ function DynamicActionCamera({
       targetLook.current.copy(DEFAULT_LOOK_AT);
     }
     else if (isPerfect || isError) {
-      // Leicht angehoben, damit kein Gitter-Anschnitt entsteht
       targetPos.current.set(0, 11.0, 20.5);
       targetLook.current.set(0, -0.5, -3.0);
     }
@@ -555,7 +553,7 @@ export default function ScenarioCourt3D(props: Props) {
           gl={{
             antialias: true,
             toneMapping: THREE.ACESFilmicToneMapping,
-            toneMappingExposure: 1.0,
+            toneMappingExposure: 1.12,
             powerPreference: "high-performance"
           }}
           onCreated={({ gl }) => {
@@ -566,12 +564,12 @@ export default function ScenarioCourt3D(props: Props) {
           }}
           className="w-full h-full cursor-crosshair"
         >
-          <color attach="background" args={['#010205']} />
+          <color attach="background" args={['#02050d']} />
 
-          {/* Original-Beleuchtung & Environment bleiben dauerhaft aktiv für den echten Tron-Look */}
-          <ambientLight intensity={0.1} color="#080d1e" />
-          <directionalLight position={[0, 20, -10]} intensity={1.2} color="#ffffff" castShadow={false} />
-          <Environment preset="city" environmentIntensity={0.5} />
+          {/* Ausgewogene Arena-Beleuchtung: klar & hell ohne milchigen Schleier */}
+          <ambientLight intensity={0.32} color="#1e293b" />
+          <directionalLight position={[0, 20, -10]} intensity={1.35} color="#ffffff" castShadow={false} />
+          <Environment preset="city" environmentIntensity={0.75} />
 
           <Suspense fallback={<Html center className="text-white font-bold tracking-widest uppercase">{t("court_loading_arena")}</Html>}>
 
@@ -624,8 +622,8 @@ export default function ScenarioCourt3D(props: Props) {
               <OutroCamera onCrash={() => setBlackout(true)} />
             )}
 
-            {/* Bloom & Vignette bleiben aktiv */}
-            <Effects />
+            {/* Bloom & Vignette */}
+            <Effects lowQuality={ecoMode} />
 
             <CourtFloor
               serverId={props.hitterId}
