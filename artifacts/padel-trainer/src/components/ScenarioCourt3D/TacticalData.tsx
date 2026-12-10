@@ -2,7 +2,7 @@ import React, { Suspense, useMemo, useRef, useEffect, useState, useCallback, mem
 import * as THREE from "three";
 import { Plane, Html, QuadraticBezierLine, Line, Ring, Edges, Text, useGLTF } from "@react-three/drei";
 import { useFrame } from "@react-three/fiber";
-import { Props } from "./ScenarioCourt3D";
+import { Props, BallFlightMeta } from "./ScenarioCourt3D";
 import { useTranslation } from "../../lib/i18n";
 import {
   DEFAULT_PARTNER_URL,
@@ -734,10 +734,8 @@ const Real3DPlayer = memo(function Real3DPlayer({
             desiredYaw = baseRotationY;
           }
         } else if (isRetreating) {
-          // Bei Überkopf-/Lob-Rückzug öffnet ein Rechtshänder immer die Schlaghand nach hinten (retreat_right)
           currentMoveMode =
             isPreparingOverhead || rightDist >= -0.25 ? "retreat_right" : "retreat_left";
-          // Harmonische ~55°-Öffnung (0.96 rad) -> passt ohne Bruch zu OVERHEAD_READY_POSE & Blick zum Netz
           desiredYaw =
             currentMoveMode === "retreat_right" ? baseRotationY - 0.96 : baseRotationY + 0.96;
         } else {
@@ -1037,6 +1035,9 @@ export default function TacticalData(
     skinId?: string | null;
     isIntroLineup?: boolean;
     isIntroActive?: boolean;
+    externalBallWorldPosRef?: React.MutableRefObject<THREE.Vector3>;
+    ballFlightMetaRef?: React.MutableRefObject<BallFlightMeta>;
+    onExitedCourtChange?: (exit: "por_3" | "por_4" | "return_over_net" | null) => void;
   }
 ) {
   const currentUserName = props.playerName || props.userName || "DU";
@@ -1045,7 +1046,8 @@ export default function TacticalData(
   const [introBallReady, setIntroBallReady] = useState<boolean>(() => !props.isIntroLineup);
   const [hasBallHitGlass, setHasBallHitGlass] = useState<boolean>(false);
   const ballSimTimeRef = useRef<number>(0);
-  const ballWorldPosRef = useRef<THREE.Vector3>(new THREE.Vector3(0, 1.4, 0));
+  const internalBallWorldPosRef = useRef<THREE.Vector3>(new THREE.Vector3(0, 1.4, 0));
+  const ballWorldPosRef = props.externalBallWorldPosRef || internalBallWorldPosRef;
 
   // Speichert die letzte reale Ball-Treffpunkthöhe aus glassPhysics (für tiefe Schlag-Hocke im Folgezug)
   const lastInterceptRef = useRef<{
@@ -1346,6 +1348,20 @@ export default function TacticalData(
     });
   }, [ballStartPos.x, ballStartPos.z, ballTargetPos?.x, ballTargetPos?.z, props.positions.ball.type, matchOutcome]);
 
+  // Synchronisiert Por-3 / Por-4 Ausflug-Daten für Kamera-Tracking & LED-Tafel
+  useEffect(() => {
+    const nextExit = activeMatchSim?.exitedCourt ?? null;
+    const nextPoint = activeMatchSim?.exitPoint ?? null;
+
+    if (props.ballFlightMetaRef) {
+      props.ballFlightMetaRef.current = {
+        exitedCourt: nextExit,
+        exitPoint: nextPoint,
+      };
+    }
+    props.onExitedCourtChange?.(nextExit);
+  }, [activeMatchSim, props.ballFlightMetaRef, props.onExitedCourtChange]);
+
   // --- 3. GEGNER: Laufen dem Ball entgegen (ab > 3000 TS echtes Padel-Lesen: Volley & Scheibe) ---
   const hasExactOpponents =
     props.positions.opp1.startsWith("EXACT_") || props.positions.opp2.startsWith("EXACT_");
@@ -1530,7 +1546,6 @@ export default function TacticalData(
 
     if (props.isIntroLineup) return defaultResult;
 
-    // 1. Echter Aufschlag: strikt nur der Aufschläger in serve_ready, sein Partner net_ready, diagonaler Returner tief
     if (isServeSetup) {
       const serverId = props.hitterId;
       const isPlayerTeamServing = serverId === "you" || serverId === "partner";
@@ -1574,14 +1589,12 @@ export default function TacticalData(
       }
     }
 
-    // 2. Laufender Ballwechsel: Basis-Stances nach Reihe (Reihe 4–5: net_ready, Reihe 1–3: idle)
     const getRow = (zId: string) => parseInt(zId?.[1] || "2", 10);
     let youStance: IdleStanceAction = getRow(activeYouZone) >= 4 ? "net_ready" : "idle";
     let partnerStance: IdleStanceAction = getRow(activePartnerZone) >= 4 ? "net_ready" : "idle";
     let opp1Stance: IdleStanceAction = getRow(activeOpp1Zone) >= 4 ? "net_ready" : "idle";
     let opp2Stance: IdleStanceAction = getRow(activeOpp2Zone) >= 4 ? "net_ready" : "idle";
 
-    // 2a. Gegner-Ball fliegt auf uns zu (Timer aktiv) -> Hocke / Überkopf / Scheiben-Stance anhand glassPhysics
     if (props.isTimerActive && activeMatchSim) {
       const targetDefender: "you" | "partner" =
         interceptCalc.catcherId ||
@@ -1623,7 +1636,6 @@ export default function TacticalData(
       else partnerStance = defStance;
     }
 
-    // 2b. Eigene Schlag-Planung: Hitter nimmt live die passende Vorbereitungs-Pose ein (Hocke / Überkopf / Netz)
     if (!props.hasSubmitted && !props.isTimerActive && !props.isAiActive && hitterIsPlayerTeam) {
       let planStance: IdleStanceAction | null = null;
       if (previewShotUpper === "LOB" || previewShotUpper === "CHIQUITA") {
@@ -1657,7 +1669,6 @@ export default function TacticalData(
       }
     }
 
-    // 2c. Eigener Schlag fliegt zum Gegner -> KI-Verteidiger reagiert mit Hocke / Überkopf / Volley-Stance
     if (isPlayerShotInFlight && aiPadelIntercept) {
       const oppHitY = aiPadelIntercept.interceptPos.y;
       let oppStance: IdleStanceAction = "return_ready";
