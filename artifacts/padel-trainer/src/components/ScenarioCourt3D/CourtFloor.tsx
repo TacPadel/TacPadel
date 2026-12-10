@@ -1,7 +1,7 @@
 import React, { useRef, useEffect, useMemo, useState } from "react";
 import * as THREE from "three";
 import { useFrame } from "@react-three/fiber";
-import { useGLTF, Html, Text } from "@react-three/drei";
+import { useGLTF, Text } from "@react-three/drei";
 
 import { AiProfile } from "../../engine/AiProfiles";
 import { useTranslation } from "../../lib/i18n";
@@ -32,7 +32,7 @@ const OfficialCourtLines = React.memo(function OfficialCourtLines() {
       new THREE.MeshStandardMaterial({
         color: "#ffffff",
         emissive: "#ffffff",
-        emissiveIntensity: 1,
+        emissiveIntensity: 1.25,
       }),
     []
   );
@@ -90,9 +90,9 @@ const HologramBanner = React.memo(function HologramBanner({ lowQuality }: { lowQ
           <meshStandardMaterial
             color="#00f0ff"
             emissive="#00f0ff"
-            emissiveIntensity={0.5}
+            emissiveIntensity={0.2}
             transparent
-            opacity={0.15}
+            opacity={0.06}
             side={THREE.DoubleSide}
             depthWrite={false}
           />
@@ -408,6 +408,252 @@ function SpectatorCrowd({
   );
 }
 
+// --- GESTEIGEN SCHARFE 3D-LED-ANZEIGETAFEL (SDF-TEXT STATT UNSCHÄRFER HTML-TRANSFORM) ---
+const Sharp3DScoreboard = React.memo(function Sharp3DScoreboard({
+  isSimulationMode,
+  simLabel,
+  userTeamName,
+  aiTeamName,
+  playerScore,
+  aiScore,
+  isPlayerTeamServe,
+  serverSubLeft,
+  serverSubRight,
+  statusText,
+  isAiActive,
+  matchTitle,
+  targetSubText,
+}: {
+  isSimulationMode: boolean;
+  simLabel: string;
+  userTeamName: string;
+  aiTeamName: string;
+  playerScore: number | string;
+  aiScore: number | string;
+  isPlayerTeamServe: boolean;
+  serverSubLeft: string;
+  serverSubRight: string;
+  statusText: string;
+  isAiActive: boolean;
+  matchTitle: string;
+  targetSubText: string;
+}) {
+  const boardW = 7.6;
+  const boardH = 3.8;
+
+  return (
+    <group position={[0, 0, 0.06]}>
+      {/* Tiefschwarzer LED-Hintergrund */}
+      <mesh position={[0, 0, 0]}>
+        <planeGeometry args={[boardW, boardH]} />
+        <meshBasicMaterial color="#030712" toneMapped={false} />
+      </mesh>
+
+      {/* Dezenter Cyan-Rahmen */}
+      <mesh position={[0, boardH / 2 - 0.025, 0.01]}>
+        <planeGeometry args={[boardW, 0.045]} />
+        <meshBasicMaterial color="#06b6d4" toneMapped={false} />
+      </mesh>
+      <mesh position={[0, -boardH / 2 + 0.02, 0.01]}>
+        <planeGeometry args={[boardW, 0.03]} />
+        <meshBasicMaterial color="#0e7490" toneMapped={false} />
+      </mesh>
+      <mesh position={[-boardW / 2 + 0.02, 0, 0.01]}>
+        <planeGeometry args={[0.03, boardH]} />
+        <meshBasicMaterial color="#0e7490" toneMapped={false} />
+      </mesh>
+      <mesh position={[boardW / 2 - 0.02, 0, 0.01]}>
+        <planeGeometry args={[0.03, boardH]} />
+        <meshBasicMaterial color="#0e7490" toneMapped={false} />
+      </mesh>
+
+      {isSimulationMode ? (
+        <group position={[0, 0, 0.03]}>
+          <Text
+            position={[0, 0.35, 0]}
+            fontSize={0.95}
+            fontWeight="bold"
+            letterSpacing={0.16}
+            color="#38bdf8"
+            anchorX="center"
+            anchorY="middle"
+            material-toneMapped={false}
+          >
+            TACPADEL
+          </Text>
+          <Text
+            position={[0, -0.58, 0]}
+            fontSize={0.34}
+            fontWeight="bold"
+            letterSpacing={0.26}
+            color="#fb923c"
+            anchorX="center"
+            anchorY="middle"
+            material-toneMapped={false}
+          >
+            {simLabel.toUpperCase()}
+          </Text>
+        </group>
+      ) : (
+        <group position={[0, 0, 0.03]}>
+          {/* Trennlinien links & rechts vom Mittelblock */}
+          <mesh position={[-1.35, 0, -0.01]}>
+            <planeGeometry args={[0.025, 2.85]} />
+            <meshBasicMaterial color="#1e293b" toneMapped={false} />
+          </mesh>
+          <mesh position={[1.35, 0, -0.01]}>
+            <planeGeometry args={[0.025, 2.85]} />
+            <meshBasicMaterial color="#1e293b" toneMapped={false} />
+          </mesh>
+
+          {/* LINKE SEITE: DEIN TEAM */}
+          <group position={[-2.55, 0, 0]}>
+            {isPlayerTeamServe && (
+              <mesh position={[0, 1.48, 0]}>
+                <circleGeometry args={[0.11, 16]} />
+                <meshBasicMaterial color="#ccff00" toneMapped={false} />
+              </mesh>
+            )}
+            <Text
+              position={[0, 1.08, 0]}
+              fontSize={0.24}
+              fontWeight="bold"
+              letterSpacing={0.08}
+              maxWidth={2.2}
+              textAlign="center"
+              color="#fb923c"
+              anchorX="center"
+              anchorY="middle"
+              material-toneMapped={false}
+            >
+              {userTeamName.toUpperCase()}
+            </Text>
+            {serverSubLeft && (
+              <Text
+                position={[0, 0.66, 0]}
+                fontSize={0.2}
+                fontWeight="bold"
+                maxWidth={2.2}
+                textAlign="center"
+                color="#d8b4fe"
+                anchorX="center"
+                anchorY="middle"
+                material-toneMapped={false}
+              >
+                {serverSubLeft}
+              </Text>
+            )}
+            <Text
+              position={[0, -0.48, 0]}
+              fontSize={1.45}
+              fontWeight="bold"
+              color="#ffffff"
+              anchorX="center"
+              anchorY="middle"
+              material-toneMapped={false}
+            >
+              {String(playerScore)}
+            </Text>
+          </group>
+
+          {/* MITTE: STATUS & MATCH-TITEL */}
+          <group position={[0, 0, 0]}>
+            <Text
+              position={[0, 0.85, 0]}
+              fontSize={0.27}
+              fontWeight="bold"
+              letterSpacing={0.1}
+              maxWidth={2.45}
+              textAlign="center"
+              color={isAiActive ? "#f87171" : "#34d399"}
+              anchorX="center"
+              anchorY="middle"
+              material-toneMapped={false}
+            >
+              {statusText.toUpperCase()}
+            </Text>
+            <Text
+              position={[0, -0.05, 0]}
+              fontSize={0.34}
+              fontWeight="bold"
+              maxWidth={2.45}
+              textAlign="center"
+              color="#e2e8f0"
+              anchorX="center"
+              anchorY="middle"
+              material-toneMapped={false}
+            >
+              {matchTitle}
+            </Text>
+            <Text
+              position={[0, -0.64, 0]}
+              fontSize={0.22}
+              maxWidth={2.45}
+              textAlign="center"
+              color="#94a3b8"
+              anchorX="center"
+              anchorY="middle"
+              material-toneMapped={false}
+            >
+              {targetSubText}
+            </Text>
+          </group>
+
+          {/* RECHTE SEITE: GEGNER-TEAM */}
+          <group position={[2.55, 0, 0]}>
+            {!isPlayerTeamServe && (
+              <mesh position={[0, 1.48, 0]}>
+                <circleGeometry args={[0.11, 16]} />
+                <meshBasicMaterial color="#ccff00" toneMapped={false} />
+              </mesh>
+            )}
+            <Text
+              position={[0, 1.08, 0]}
+              fontSize={0.24}
+              fontWeight="bold"
+              letterSpacing={0.08}
+              maxWidth={2.2}
+              textAlign="center"
+              color="#cbd5e1"
+              anchorX="center"
+              anchorY="middle"
+              material-toneMapped={false}
+            >
+              {aiTeamName.toUpperCase()}
+            </Text>
+            {serverSubRight && (
+              <Text
+                position={[0, 0.66, 0]}
+                fontSize={0.2}
+                fontWeight="bold"
+                maxWidth={2.2}
+                textAlign="center"
+                color="#67e8f9"
+                anchorX="center"
+                anchorY="middle"
+                material-toneMapped={false}
+              >
+                {serverSubRight}
+              </Text>
+            )}
+            <Text
+              position={[0, -0.48, 0]}
+              fontSize={1.45}
+              fontWeight="bold"
+              color="#ffffff"
+              anchorX="center"
+              anchorY="middle"
+              material-toneMapped={false}
+            >
+              {String(aiScore)}
+            </Text>
+          </group>
+        </group>
+      )}
+    </group>
+  );
+});
+
 export interface ScoreboardProps {
   serverId?: string;
   playerScore?: number | string;
@@ -474,16 +720,23 @@ const CourtFloor = React.memo(function CourtFloor(props: ScoreboardProps) {
             name.includes("floor") ||
             name.includes("grass") ||
             name.includes("feld");
+          const isGlass =
+            name.includes("glass") ||
+            name.includes("glas") ||
+            name.includes("scheibe") ||
+            Boolean(child.material.transparent);
 
-          if (!isCourt) {
+          if (isGlass) {
+            child.material.envMapIntensity = 0.45;
+          } else if (!isCourt) {
             child.material.color = new THREE.Color("#020308");
-            child.material.roughness = 0.15;
-            child.material.metalness = 0.85;
-            child.material.envMapIntensity = 2.0;
+            child.material.roughness = 0.25;
+            child.material.metalness = 0.75;
+            child.material.envMapIntensity = 1.15;
           } else {
             child.material.roughness = 0.3;
             child.material.metalness = 0.1;
-            child.material.envMapIntensity = 1.0;
+            child.material.envMapIntensity = 0.9;
           }
         }
       });
@@ -499,6 +752,29 @@ const CourtFloor = React.memo(function CourtFloor(props: ScoreboardProps) {
   const aiTeamName = activeAiProfile?.teamName || "TACPADEL AI";
   const opp1Name = activeAiProfile?.p1 || t("court_ai_1");
   const opp2Name = activeAiProfile?.p2 || t("court_ai_2");
+
+  const serverSubLeft =
+    serverId === "you"
+      ? `(${playerName || t("home_you_tag")})`
+      : serverId === "partner"
+      ? `(${partnerName})`
+      : "";
+
+  const serverSubRight =
+    serverId === "opp1"
+      ? `(${opp1Name})`
+      : serverId === "opp2"
+      ? `(${opp2Name})`
+      : "";
+
+  const statusText =
+    phase === "ai_prepare"
+      ? t("court_ai_prep")
+      : isTimerPhase
+      ? t("court_ball_flying")
+      : t("court_your_turn");
+
+  const targetSubText = `(${t("court_up_to")} ${targetScore} ${t("game_points_label")})`;
 
   return (
     <group name="Environment">
@@ -519,84 +795,21 @@ const CourtFloor = React.memo(function CourtFloor(props: ScoreboardProps) {
         </mesh>
 
         {!hideScoreboard && (
-          <Html transform scale={0.78} className="pointer-events-none select-none">
-            {isSimulationMode ? (
-              <div className="w-[400px] h-[200px] flex flex-col items-center justify-center bg-[#040914] border border-cyan-900/50 rounded-xl shadow-[0_10px_30px_rgba(0,0,0,0.5)] relative overflow-hidden">
-                <div className="absolute top-0 left-0 w-full h-[1px] bg-gradient-to-r from-transparent via-cyan-500/80 to-transparent" />
-                <div className="absolute inset-0 bg-[linear-gradient(rgba(0,240,255,0.03)_1px,transparent_1px)] bg-[size:100%_4px] opacity-30 mix-blend-overlay" />
-                <div className="z-10 flex flex-col items-center">
-                  <h1 className="text-4xl font-black text-transparent bg-clip-text bg-gradient-to-r from-cyan-400 to-blue-600 drop-shadow-[0_0_15px_rgba(0,240,255,0.5)] tracking-[0.2em] mb-1">
-                    TACPADEL
-                  </h1>
-                  <p className="text-sm font-bold text-orange-400 tracking-[0.4em] uppercase opacity-90">
-                    {t("court_sim_label")}
-                  </p>
-                </div>
-              </div>
-            ) : (
-              <div className="w-[400px] h-[200px] flex flex-col justify-center bg-[#040914] border border-cyan-900/50 p-8 rounded-xl shadow-[0_10px_30px_rgba(0,0,0,0.5)] relative overflow-hidden">
-                <div className="absolute top-0 left-0 w-full h-[1px] bg-gradient-to-r from-transparent via-cyan-500/80 to-transparent" />
-
-                <div className="flex flex-row justify-between items-center w-full px-4">
-                  {/* LINKE SEITE (DEIN TEAM) */}
-                  <div className="text-left flex flex-col items-start w-1/3">
-                    <p className="text-[11px] text-orange-400 font-bold tracking-widest uppercase mb-2">
-                      {isPlayerTeamServe && "🎾"} {resolvedUserTeamName} <br />
-                      {serverId === "you" && (
-                        <span className="text-purple-300">
-                          ({playerName || t("home_you_tag")})
-                        </span>
-                      )}
-                      {serverId === "partner" && (
-                        <span className="text-purple-300">({partnerName})</span>
-                      )}
-                    </p>
-                    <p className="text-6xl font-black text-white drop-shadow-[0_0_15px_rgba(255,119,0,0.6)]">
-                      {playerScore}
-                    </p>
-                  </div>
-
-                  {/* MITTE (STATUS & TURNIERINFO) */}
-                  <div className="text-center flex flex-col items-center flex-1 px-6 border-x border-slate-700/50">
-                    <p
-                      className={`text-sm uppercase tracking-widest font-black mb-3 ${
-                        isAiActive ? "text-red-400" : "text-emerald-400"
-                      }`}
-                    >
-                      {phase === "ai_prepare"
-                        ? t("court_ai_prep")
-                        : isTimerPhase
-                        ? t("court_ball_flying")
-                        : t("court_your_turn")}
-                    </p>
-                    <p className="text-lg font-semibold text-slate-300 leading-snug">
-                      {resolvedMatchTitle}
-                      <br />
-                      <span className="text-sm font-normal text-slate-500">
-                        ({t("court_up_to")} {targetScore} {t("game_points_label")})
-                      </span>
-                    </p>
-                  </div>
-
-                  {/* RECHTE SEITE (GEGNER TEAM) */}
-                  <div className="text-right flex flex-col items-end w-1/3">
-                    <p className="text-[11px] text-slate-400 font-bold tracking-widest uppercase mb-2">
-                      {!isPlayerTeamServe && "🎾"} {aiTeamName} <br />
-                      {serverId === "opp1" && (
-                        <span className="text-cyan-300">({opp1Name})</span>
-                      )}
-                      {serverId === "opp2" && (
-                        <span className="text-cyan-300">({opp2Name})</span>
-                      )}
-                    </p>
-                    <p className="text-6xl font-black text-white drop-shadow-[0_0_15px_rgba(255,255,255,0.2)]">
-                      {aiScore}
-                    </p>
-                  </div>
-                </div>
-              </div>
-            )}
-          </Html>
+          <Sharp3DScoreboard
+            isSimulationMode={isSimulationMode}
+            simLabel={t("court_sim_label")}
+            userTeamName={resolvedUserTeamName}
+            aiTeamName={aiTeamName}
+            playerScore={playerScore}
+            aiScore={aiScore}
+            isPlayerTeamServe={isPlayerTeamServe}
+            serverSubLeft={serverSubLeft}
+            serverSubRight={serverSubRight}
+            statusText={statusText}
+            isAiActive={isAiActive}
+            matchTitle={resolvedMatchTitle}
+            targetSubText={targetSubText}
+          />
         )}
       </group>
     </group>
