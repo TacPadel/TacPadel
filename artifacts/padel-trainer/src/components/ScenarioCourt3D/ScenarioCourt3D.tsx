@@ -20,12 +20,17 @@ import {
 import { useTranslation } from "../../lib/i18n";
 
 // =========================================================
-// ZENTRALE KAMERA-KONSTANTEN (Für nahtlose Übergänge)
+// ZENTRALE KAMERA-KONSTANTEN (Näher am Court & klarer Fokus)
 // =========================================================
-const DEFAULT_CAM_POS = new THREE.Vector3(0, 15.0, 27.5);
-const DEFAULT_LOOK_AT = new THREE.Vector3(0, -0.5, -2);
+const DEFAULT_CAM_POS = new THREE.Vector3(0, 12.6, 22.2);
+const DEFAULT_LOOK_AT = new THREE.Vector3(0, 0.0, -2.0);
 /** Zeitpunkt im Kamerapfad (0..1), ab dem die Spieler von B4/D4 zu ihren Startpositionen laufen */
 const INTRO_BREAK_LINEUP_PROGRESS = 0.68;
+
+export type BallFlightMeta = {
+  exitedCourt: "por_3" | "por_4" | "return_over_net" | null;
+  exitPoint: THREE.Vector3 | null;
+};
 
 // =========================================================
 // FELDKENNZEICHNUNGEN (Nur im Rookie-Modus < 2000 TS sichtbar)
@@ -148,7 +153,7 @@ function IntroCamera({
     new THREE.Vector3(0, 4.0, -7),
     new THREE.Vector3(0, 1.5, 0),
     new THREE.Vector3(0, 6.5, 10),
-    new THREE.Vector3(8, 11.0, 18),
+    new THREE.Vector3(7, 10.2, 16.5),
     DEFAULT_CAM_POS.clone()
   ]), []);
 
@@ -250,7 +255,7 @@ function OutroCamera({ onCrash }: { onCrash: () => void }) {
 }
 
 // =========================================================
-// 2. DYNAMISCHE ACTION-KAMERA (V5 - Kein Gitter-Anschnitt beim Zoom)
+// 2. DYNAMISCHE ACTION-KAMERA (V6 - Por-3 Ball-Tracking & Ruhiges Ass)
 // =========================================================
 function DynamicActionCamera({
   hasSubmitted,
@@ -258,7 +263,9 @@ function DynamicActionCamera({
   turnResult,
   controlsRef,
   hitterId,
-  selectedZone
+  selectedZone,
+  ballWorldPosRef,
+  ballFlightMetaRef,
 }: {
   hasSubmitted: boolean;
   shotType?: string;
@@ -266,6 +273,8 @@ function DynamicActionCamera({
   controlsRef: React.MutableRefObject<any>;
   hitterId: string;
   selectedZone: string | null;
+  ballWorldPosRef: React.MutableRefObject<THREE.Vector3>;
+  ballFlightMetaRef: React.MutableRefObject<BallFlightMeta>;
 }) {
   const { camera } = useThree();
   const targetPos = useRef(DEFAULT_CAM_POS.clone());
@@ -303,49 +312,111 @@ function DynamicActionCamera({
     const isPerfect = turnResult === "perfect";
     const isError = turnResult?.includes("error");
     const isOpponent = hitterId === "opp1" || hitterId === "opp2";
-    const hitToRight = selectedZone?.toUpperCase().startsWith("C") || selectedZone?.toUpperCase().startsWith("D");
+    const isAce = sType === "AUFSCHLAG";
+    const hitToRight =
+      selectedZone?.toUpperCase().startsWith("C") ||
+      selectedZone?.toUpperCase().startsWith("D") ||
+      selectedZone?.toUpperCase().startsWith("E");
 
-    const powerShots = ["SMASH", "VIBORA", "BAJADA", "VOLLEY"];
+    const meta = ballFlightMetaRef.current;
+    const isPorExitWinner =
+      isPerfect &&
+      !isAce &&
+      (meta.exitedCourt === "por_3" ||
+        meta.exitedCourt === "por_4" ||
+        meta.exitedCourt === "return_over_net");
+    const isSmashWinner = isPerfect && sType.includes("SMASH");
+    const isBallTrackWinner = isPorExitWinner || isSmashWinner;
+
+    const powerShots = ["VIBORA", "BAJADA", "VOLLEY"];
     const isFinisher = powerShots.includes(sType) && isPerfect;
 
-    let speed = 2.5;
+    let posSpeed = 2.4;
+    let lookSpeed = 2.6;
 
-    if (isFinisher) {
-      targetPos.current.set(0, 9.5, 17.5);
-      targetLook.current.set(0, -0.5, -3.5);
-      speed = 1.6;
+    // 1. ASS: Ruhige Standard-Kamera reicht vollkommen (LED-Tafel bleibt klar im Blick)
+    if (isAce) {
+      targetPos.current.copy(DEFAULT_CAM_POS);
+      targetLook.current.copy(DEFAULT_LOOK_AT);
+      posSpeed = 2.0;
+      lookSpeed = 2.2;
     }
+    // 2. POR-3 / POR-4 / SMASH WINNER: Kamera schwenkt ein und guckt dem Ball live hinterher
+    else if (isBallTrackWinner) {
+      const ball = ballWorldPosRef.current;
+      const exitX = meta.exitPoint ? meta.exitPoint.x : ball.x;
+      const exitSign = Math.abs(exitX) > 0.4 ? Math.sign(exitX) : hitToRight ? 1 : -1;
+
+      if (!isOpponent) {
+        // Leicht gegenüber der Ausflugseite positionieren -> maximaler 3/4-Winkel auf den Ball über die 3m-Wand
+        const camX = -exitSign * 3.8;
+        const camY = meta.exitedCourt === "por_3" ? 9.2 : 9.8;
+        const camZ = 16.4;
+        targetPos.current.set(camX, camY, camZ);
+      } else {
+        // Bei gegnerischem Por-3 bleibt die Kamera sauber hinter dem Glas und dreht mit dem Ball mit
+        targetPos.current.set(-exitSign * 3.0, 11.4, 21.4);
+      }
+
+      if (timeSinceSubmit.current < 0.34) {
+        targetLook.current.set(0, 0.4, -2.5);
+        lookSpeed = 3.2;
+      } else {
+        // Aktiv dem Ball hinterherblicken (inkl. Flughöhe über der Seitenwand)
+        const clampedLookX = THREE.MathUtils.clamp(ball.x * 0.92, -7.8, 7.8);
+        const clampedLookY = THREE.MathUtils.clamp(ball.y * 0.88 + 0.35, 0.8, 6.2);
+        const clampedLookZ = THREE.MathUtils.clamp(ball.z * 0.9, -11.5, 11.0);
+        targetLook.current.set(clampedLookX, clampedLookY, clampedLookZ);
+        lookSpeed = 5.8;
+      }
+      posSpeed = 2.2;
+    }
+    // 3. ANDERE POWER-WINNER (Volley, Víbora, Bajada): Punch-In + Impact-Shake
+    else if (isFinisher) {
+      const panX = hitToRight ? -1.8 : 1.8;
+      targetPos.current.set(panX, 10.2, 18.4);
+      targetLook.current.set(0, 0.2, -3.2);
+      posSpeed = 1.9;
+      lookSpeed = 2.2;
+    }
+    // 4. GEGNER-BALL IM TIMER: Feste Standard-Kamera für beste Übersicht beim Laufen
     else if (isOpponent && !isPerfect && !isError) {
       targetPos.current.copy(DEFAULT_CAM_POS);
       targetLook.current.copy(DEFAULT_LOOK_AT);
     }
+    // 5. LOB: Leicht höher & minimal weiter für die volle Flugkurve
     else if (sType === "LOB") {
-      targetPos.current.set(0, 18.5, 28.0);
-      targetLook.current.copy(DEFAULT_LOOK_AT);
+      targetPos.current.set(0, 15.6, 24.8);
+      targetLook.current.set(0, 0.6, -2.0);
+      posSpeed = 2.0;
+      lookSpeed = 2.2;
     }
+    // 6. NORMALE FEHLER / GEGNER-WINNER: Dezenter Fokus
     else if (isPerfect || isError) {
-      targetPos.current.set(0, 11.0, 20.5);
-      targetLook.current.set(0, -0.5, -3.0);
+      targetPos.current.set(0, 11.4, 20.6);
+      targetLook.current.set(0, 0.2, -2.6);
     }
+    // 7. NORMALER SPIELZUG: Sanfter Schwenk in Schlagrichtung
     else {
-      const panX = hitToRight ? -3 : 3;
-      targetPos.current.set(panX, 11.5, 21.0);
-      targetLook.current.set(0, -0.5, -2.0);
+      const panX = hitToRight ? -2.2 : 2.2;
+      targetPos.current.set(panX, 11.8, 20.8);
+      targetLook.current.set(0, 0.0, -2.2);
     }
 
-    camera.position.lerp(targetPos.current, speed * safeDelta);
-    currentLook.current.lerp(targetLook.current, speed * safeDelta);
+    camera.position.lerp(targetPos.current, Math.min(1, posSpeed * safeDelta));
+    currentLook.current.lerp(targetLook.current, Math.min(1, lookSpeed * safeDelta));
     camera.lookAt(currentLook.current);
 
-    if (isFinisher && timeSinceSubmit.current > 0.35) {
-      const shakeDuration = 0.25;
-      const shakeProgress = (timeSinceSubmit.current - 0.35) / shakeDuration;
+    // Impact-Shake nur bei Smash-/Power-Winnern (niemals beim Ass)
+    if ((isBallTrackWinner || isFinisher) && timeSinceSubmit.current > 0.32) {
+      const shakeDuration = isBallTrackWinner ? 0.28 : 0.22;
+      const shakeProgress = (timeSinceSubmit.current - 0.32) / shakeDuration;
 
       if (shakeProgress >= 0 && shakeProgress <= 1) {
-        const intensity = 0.3 * (1 - shakeProgress);
+        const intensity = (isBallTrackWinner ? 0.32 : 0.22) * (1 - shakeProgress);
         camera.position.x += (Math.random() - 0.5) * intensity;
         camera.position.y += (Math.random() - 0.5) * intensity;
-        currentLook.current.y += (Math.random() - 0.5) * (intensity * 0.5);
+        currentLook.current.y += (Math.random() - 0.5) * (intensity * 0.45);
       }
     }
 
@@ -463,8 +534,16 @@ export default function ScenarioCourt3D(props: Props) {
   );
   const [blackout, setBlackout] = useState(false);
   const [ecoMode, setEcoMode] = useState<boolean>(() => isEcoModeEnabled());
+  const [porExitType, setPorExitType] = useState<"por_3" | "por_4" | "return_over_net" | null>(
+    null
+  );
 
   const controlsRef = useRef<any>(null);
+  const ballWorldPosRef = useRef<THREE.Vector3>(new THREE.Vector3(0, 1.4, 0));
+  const ballFlightMetaRef = useRef<BallFlightMeta>({
+    exitedCourt: null,
+    exitPoint: null,
+  });
 
   useEffect(() => {
     setIntroFinished(!props.playIntro);
@@ -585,7 +664,7 @@ export default function ScenarioCourt3D(props: Props) {
               />
             )}
 
-            {/* 2. SPIEL KAMERA */}
+            {/* 2. SPIEL KAMERA (inkl. Por-3 Ball-Tracking) */}
             {introFinished && !props.gameOver && (
               <DynamicActionCamera
                 hasSubmitted={props.hasSubmitted}
@@ -594,6 +673,8 @@ export default function ScenarioCourt3D(props: Props) {
                 controlsRef={controlsRef}
                 hitterId={props.hitterId}
                 selectedZone={props.selectedZone}
+                ballWorldPosRef={ballWorldPosRef}
+                ballFlightMetaRef={ballFlightMetaRef}
               />
             )}
 
@@ -606,8 +687,8 @@ export default function ScenarioCourt3D(props: Props) {
                 enableZoom={true}
                 enableDamping={true}
                 dampingFactor={0.05}
-                minDistance={8}
-                maxDistance={36}
+                minDistance={7}
+                maxDistance={32}
                 screenSpacePanning={false}
                 maxPolarAngle={Math.PI / 2.2}
                 minPolarAngle={0.1}
@@ -640,6 +721,9 @@ export default function ScenarioCourt3D(props: Props) {
               targetScore={props.targetScore}
               matchTitle={props.matchTitle}
               arenaModel={props.arenaModel}
+              turnResult={props.turnResult}
+              shotType={props.positions.ball.type}
+              exitedCourt={porExitType}
             />
 
             {/* FELDKENNZEICHNUNGEN (A1-E5): Nur im Rookie-Modus (< 2000 TacScore) sichtbar */}
@@ -655,6 +739,9 @@ export default function ScenarioCourt3D(props: Props) {
               racketId={equippedRacketId}
               isIntroLineup={isIntroLineup && !props.gameOver}
               isIntroActive={!introFinished && !props.gameOver}
+              externalBallWorldPosRef={ballWorldPosRef}
+              ballFlightMetaRef={ballFlightMetaRef}
+              onExitedCourtChange={setPorExitType}
             />
           </Suspense>
         </Canvas>
