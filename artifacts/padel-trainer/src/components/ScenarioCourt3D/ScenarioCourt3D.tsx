@@ -724,6 +724,8 @@ export default function ScenarioCourt3D(props: Props) {
               turnResult={props.turnResult}
               shotType={props.positions.ball.type}
               exitedCourt={porExitType}
+              gameOver={props.gameOver}
+
             />
 
             {/* FELDKENNZEICHNUNGEN (A1-E5): Nur im Rookie-Modus (< 2000 TacScore) sichtbar */}
