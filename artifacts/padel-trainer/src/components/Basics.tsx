@@ -301,6 +301,13 @@ const LEGAL_TEXTS: Record<
     contentRespLabel: string;
     disputeLabel: string;
     disputeText: string;
+    rightsTitle: string;
+    trademarkLabel: string;
+    trademarkText: string;
+    copyrightLabel: string;
+    copyrightText: string;
+    musicLabel: string;
+    musicText: string;
   }
 > = {
   de: {
@@ -334,6 +341,16 @@ const LEGAL_TEXTS: Record<
     disputeLabel: "Verbraucherstreitbeilegung / Universalschlichtungsstelle:",
     disputeText:
       "Wir sind nicht bereit oder verpflichtet, an Streitbeilegungsverfahren vor einer Verbraucherschlichtungsstelle teilzunehmen.",
+    rightsTitle: "Urheberrecht, Namensrechte & Credits",
+    trademarkLabel: "Namens- & Kennzeichenrechte:",
+    trademarkText:
+      "Die Bezeichnung „TacPadel“ sowie die zugehörige App-Identität gehören Boris Sredojevic (TacPadel Academy). Eine unbefugte gewerbliche Nutzung ohne vorherige schriftliche Zustimmung ist untersagt.",
+    copyrightLabel: "Urheberrecht (App & Inhalte):",
+    copyrightText:
+      "© 2026 TacPadel Academy – Boris Sredojevic. Alle Rechte vorbehalten. Sämtliche Inhalte dieser App (Texte, Taktik-Szenarien, 3D-Elemente, Grafiken und Quellcode) unterliegen dem Urheberrecht.",
+    musicLabel: "Musik & Soundtrack:",
+    musicText:
+      "Musik & Komposition: Ole Maibach (© Ole Maibach). Alle Rechte an der Komposition und Tonaufnahme liegen beim Urheber bzw. Rechteinhaber.",
   },
   en: {
     disclaimerTitle: "Disclaimer",
@@ -366,6 +383,16 @@ const LEGAL_TEXTS: Record<
     disputeLabel: "Consumer Dispute Resolution:",
     disputeText:
       "We are neither willing nor obliged to participate in dispute resolution proceedings before a consumer arbitration board.",
+    rightsTitle: "Copyright, Naming Rights & Credits",
+    trademarkLabel: "Naming & Brand Rights:",
+    trademarkText:
+      "The name \"TacPadel\" and its associated app identity belong to Boris Sredojevic (TacPadel Academy). Any unauthorized commercial use without prior written permission is prohibited.",
+    copyrightLabel: "Copyright (App & Content):",
+    copyrightText:
+      "© 2026 TacPadel Academy – Boris Sredojevic. All rights reserved. All content in this app (texts, tactical scenarios, 3D assets, graphics and source code) is protected by copyright.",
+    musicLabel: "Music & Soundtrack:",
+    musicText:
+      "Music & Composition: Ole Maibach (© Ole Maibach). All rights to the composition and recording remain with the author/rights holder.",
   },
   es: {
     disclaimerTitle: "Descargo de Responsabilidad (Disclaimer)",
@@ -398,6 +425,16 @@ const LEGAL_TEXTS: Record<
     disputeLabel: "Resolución de litigios en línea:",
     disputeText:
       "No estamos dispuestos ni obligados a participar en procedimientos de resolución de litigios ante una junta de arbitraje de consumo.",
+    rightsTitle: "Derechos de Autor, Nombre y Créditos",
+    trademarkLabel: "Derechos sobre el Nombre:",
+    trademarkText:
+      "La denominación «TacPadel» y la identidad asociada de la aplicación pertenecen a Boris Sredojevic (TacPadel Academy). Queda prohibido cualquier uso comercial no autorizado sin consentimiento previo por escrito.",
+    copyrightLabel: "Derechos de Autor (App y Contenidos):",
+    copyrightText:
+      "© 2026 TacPadel Academy – Boris Sredojevic. Todos los derechos reservados. Todos los contenidos de esta aplicación (textos, escenarios tácticos, elementos 3D, gráficos y código fuente) están protegidos por derechos de autor.",
+    musicLabel: "Música y Banda Sonora:",
+    musicText:
+      "Música y composición: Ole Maibach (© Ole Maibach). Todos los derechos de la composición y grabación pertenecen al autor o titular de los derechos.",
   },
 };
 
@@ -616,6 +653,25 @@ export default function BasicsView({ setActiveTab }: BasicsViewProps) {
               <strong className="text-slate-200">{legal.disputeLabel}</strong>
               <br />
               {legal.disputeText}
+            </p>
+
+            <div className="w-full h-px bg-slate-800 my-6" />
+
+            <h2 className="text-xl font-bold text-cyan-400 mb-4">{legal.rightsTitle}</h2>
+            <p>
+              <strong className="text-slate-200">{legal.trademarkLabel}</strong>
+              <br />
+              {legal.trademarkText}
+            </p>
+            <p>
+              <strong className="text-slate-200">{legal.copyrightLabel}</strong>
+              <br />
+              {legal.copyrightText}
+            </p>
+            <p>
+              <strong className="text-slate-200">{legal.musicLabel}</strong>
+              <br />
+              {legal.musicText}
             </p>
 
             <div className="pt-4">
