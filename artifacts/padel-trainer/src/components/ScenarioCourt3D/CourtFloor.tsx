@@ -6,6 +6,14 @@ import { useGLTF, Text } from "@react-three/drei";
 import { AiProfile } from "../../engine/AiProfiles";
 import { useTranslation, formatShotName, AppLanguage } from "../../lib/i18n";
 
+// Standard-Positionen der 4 Flutlicht-Masten als Fallback (falls Arena keine separaten Lampen-Meshes hat)
+const DEFAULT_FLOODLIGHT_POSITIONS: [number, number, number][] = [
+  [-5.35, 6.1, -8.8],
+  [5.35, 6.1, -8.8],
+  [-5.35, 6.1, 8.8],
+  [5.35, 6.1, 8.8],
+];
+
 // =========================================================
 // HILFSFUNKTION: Schwache / Ältere Geräte erkennen
 // =========================================================
@@ -21,6 +29,127 @@ const detectLowEndDevice = (): boolean => {
   } catch (e) {}
   return false;
 };
+
+// --- LEICHTGEWICHTIGES FLUTLICHT-RIG (4 VOLUMETRISCHE KEGEL + 2 ECO-GESCHÜTZTE COURT-LICHTER) ---
+const StadiumFloodlights = React.memo(function StadiumFloodlights({
+  positions,
+  lowQuality,
+}: {
+  positions: [number, number, number][];
+  lowQuality: boolean;
+}) {
+  const coneGeo = useMemo(() => {
+    const geo = new THREE.ConeGeometry(1, 1, 20, 1, true);
+    // Spitze auf (0, 0, 0), offene Basis auf (0, -1, 0)
+    geo.translate(0, -0.5, 0);
+    return geo;
+  }, []);
+
+  const beamMaterial = useMemo(
+    () =>
+      new THREE.ShaderMaterial({
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        side: THREE.FrontSide,
+        toneMapped: true,
+        uniforms: {
+          uColor: { value: new THREE.Color("#dbeafe") },
+          uOpacity: { value: lowQuality ? 0.08 : 0.14 },
+        },
+        vertexShader: `
+          varying vec2 vUv;
+          varying vec3 vNormalView;
+          varying vec3 vViewPos;
+          void main() {
+            vUv = uv;
+            vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+            vViewPos = -mvPosition.xyz;
+            vNormalView = normalize(normalMatrix * normal);
+            gl_Position = projectionMatrix * mvPosition;
+          }
+        `,
+        fragmentShader: `
+          varying vec2 vUv;
+          varying vec3 vNormalView;
+          varying vec3 vViewPos;
+          uniform vec3 uColor;
+          uniform float uOpacity;
+          void main() {
+            float verticalFade = pow(clamp(vUv.y, 0.0, 1.0), 1.85) * smoothstep(1.0, 0.86, vUv.y);
+            float facing = abs(dot(normalize(vNormalView), normalize(vViewPos)));
+            float edgeFade = pow(facing, 1.65);
+            float alpha = verticalFade * edgeFade * uOpacity;
+            gl_FragColor = vec4(uColor, alpha);
+          }
+        `,
+      }),
+    [lowQuality]
+  );
+
+  useEffect(() => {
+    return () => {
+      coneGeo.dispose();
+      beamMaterial.dispose();
+    };
+  }, [coneGeo, beamMaterial]);
+
+  const beams = useMemo(() => {
+    const downAxis = new THREE.Vector3(0, -1, 0);
+
+    return positions.map((pos, idx) => {
+      const origin = new THREE.Vector3(pos[0], pos[1], pos[2]);
+      // Zielt schräg nach innen auf das jeweilige Court-Viertel
+      const target = new THREE.Vector3(pos[0] * 0.22, 0.0, pos[2] * 0.45);
+      const dir = target.clone().sub(origin);
+      const dist = dir.length();
+      dir.normalize();
+
+      const quat = new THREE.Quaternion().setFromUnitVectors(downAxis, dir);
+      const length = Math.min(8.4, dist * 0.92);
+      const radius = Math.max(2.6, length * 0.42);
+
+      return { key: `beam-${idx}`, pos, quat, length, radius };
+    });
+  }, [positions]);
+
+  return (
+    <group name="StadiumFloodlights">
+      {/* 4 weiche Lichtkegel direkt unter den Strahlern (kein Bloom-Nebel) */}
+      {beams.map((beam) => (
+        <mesh
+          key={beam.key}
+          position={beam.pos}
+          quaternion={beam.quat}
+          scale={[beam.radius, beam.length, beam.radius]}
+          geometry={coneGeo}
+          material={beamMaterial}
+          raycast={() => null}
+        />
+      ))}
+
+      {/* 2 seitliche Flutlicht-Quellen für knackige Glanzlichter auf Court & Spielern (im Eco-Modus aus) */}
+      {!lowQuality && (
+        <>
+          <pointLight
+            position={[-5.2, 6.6, 0]}
+            color="#f0f7ff"
+            intensity={6.5}
+            distance={24}
+            decay={1}
+          />
+          <pointLight
+            position={[5.2, 6.6, 0]}
+            color="#f0f7ff"
+            intensity={6.5}
+            distance={24}
+            decay={1}
+          />
+        </>
+      )}
+    </group>
+  );
+});
 
 // --- Die offiziellen weißen Padel-Linien als 3D-Objekte (Geometrie & Material geteilt) ---
 const OfficialCourtLines = React.memo(function OfficialCourtLines() {
@@ -480,11 +609,8 @@ const Sharp3DScoreboard = React.memo(function Sharp3DScoreboard({
   const matchOverFinalLabel =
     lang === "en" ? "FINAL SCORE" : lang === "es" ? "RESULTADO FINAL" : "ENDSTAND";
 
-  const winnerAccent = isPor3 || isPor4
-    ? "#facc15"
-    : isPlayerWinner
-    ? "#34d399"
-    : "#ef4444";
+  const winnerAccent =
+    isPor3 || isPor4 ? "#facc15" : isPlayerWinner ? "#34d399" : "#ef4444";
 
   const winnerHeadline = isPor3
     ? lang === "es"
@@ -553,7 +679,6 @@ const Sharp3DScoreboard = React.memo(function Sharp3DScoreboard({
     const t = clock.getElapsedTime();
 
     if (isMatchOver) {
-      // Sieg: energisches Stadion-Pulsieren | Niederlage: ruhiger, dramatischer roter Puls
       const freq = didPlayerWinMatch ? 9.5 : 4.2;
       const wave = 0.5 + 0.5 * Math.sin(t * freq);
       const borderPulse = didPlayerWinMatch
@@ -584,7 +709,6 @@ const Sharp3DScoreboard = React.memo(function Sharp3DScoreboard({
       return;
     }
 
-    // Punkt-Winner-Flash (~4 Hz)
     const wave = 0.5 + 0.5 * Math.sin(t * 14);
     const pulseOn = wave > 0.32 ? 1.0 : 0.22;
 
@@ -627,7 +751,7 @@ const Sharp3DScoreboard = React.memo(function Sharp3DScoreboard({
         </mesh>
       )}
 
-      {/* LED-Rahmen (blinkt bei Match-Ende & Winner mit) */}
+      {/* LED-Rahmen */}
       <mesh position={[0, boardH / 2 - 0.03, 0.01]}>
         <planeGeometry args={[boardW, isSpecialBanner ? 0.08 : 0.045]} />
         <meshBasicMaterial
@@ -1022,42 +1146,118 @@ const CourtFloor = React.memo(function CourtFloor(props: ScoreboardProps) {
   const resolvedMatchTitle = matchTitle || t("game_tiebreak");
 
   const [lowQuality] = useState<boolean>(() => detectLowEndDevice());
+  const [floodlightPositions, setFloodlightPositions] = useState<[number, number, number][]>(
+    DEFAULT_FLOODLIGHT_POSITIONS
+  );
+  const arenaGroupRef = useRef<THREE.Group>(null);
 
   const shouldHideCrowd = hideCrowd ?? (isSimulationMode || props.partnerName === undefined);
 
   const { scene } = useGLTF(arenaModel);
 
   useEffect(() => {
-    if (arenaModel === "/TacPadel.glb") {
-      scene.traverse((child: any) => {
-        if (child.isMesh && child.material) {
-          const name = child.name.toLowerCase();
-          const isCourt =
-            name.includes("zone") ||
-            name.includes("court") ||
-            name.includes("floor") ||
-            name.includes("grass") ||
-            name.includes("feld");
-          const isGlass =
-            name.includes("glass") ||
-            name.includes("glas") ||
-            name.includes("scheibe") ||
-            Boolean(child.material.transparent);
+    const quadrants = [
+      { x: 0, y: 0, z: 0, n: 0 },
+      { x: 0, y: 0, z: 0, n: 0 },
+      { x: 0, y: 0, z: 0, n: 0 },
+      { x: 0, y: 0, z: 0, n: 0 },
+    ];
+    const tmpVec = new THREE.Vector3();
 
-          if (isGlass) {
-            child.material.envMapIntensity = 0.45;
-          } else if (!isCourt) {
-            child.material.color = new THREE.Color("#0c1322");
-            child.material.roughness = 0.25;
-            child.material.metalness = 0.72;
-            child.material.envMapIntensity = 1.4;
-          } else {
-            child.material.roughness = 0.3;
-            child.material.metalness = 0.1;
-            child.material.envMapIntensity = 0.95;
+    if (arenaGroupRef.current) {
+      arenaGroupRef.current.updateMatrixWorld(true);
+    }
+
+    scene.traverse((child: any) => {
+      if (!child.isMesh || !child.material) return;
+
+      const name = child.name.toLowerCase();
+      const mats = Array.isArray(child.material) ? child.material : [child.material];
+      const primaryMat = mats[0];
+
+      const isCourt =
+        name.includes("zone") ||
+        name.includes("court") ||
+        name.includes("floor") ||
+        name.includes("grass") ||
+        name.includes("feld");
+      const isGlass =
+        name.includes("glass") ||
+        name.includes("glas") ||
+        name.includes("scheibe") ||
+        Boolean(primaryMat?.transparent);
+
+      const hasWhiteEmissive = Boolean(
+        primaryMat?.emissive &&
+          primaryMat.emissive.r > 0.6 &&
+          primaryMat.emissive.g > 0.6 &&
+          primaryMat.emissive.b > 0.6 &&
+          Math.abs(primaryMat.emissive.r - primaryMat.emissive.b) < 0.25 &&
+          (primaryMat.emissiveIntensity ?? 1) > 0.4
+      );
+      const isLamp =
+        !isCourt &&
+        !isGlass &&
+        (name.includes("lamp") ||
+          name.includes("light") ||
+          name.includes("licht") ||
+          name.includes("strahler") ||
+          name.includes("flood") ||
+          name.includes("spot") ||
+          name.includes("bulb") ||
+          hasWhiteEmissive);
+
+      // Strahler-Koordinaten pro Court-Quadrant automatisch erfassen
+      if (isLamp && child.geometry?.attributes?.position) {
+        const posAttr = child.geometry.attributes.position;
+        const step = Math.max(1, Math.floor(posAttr.count / 120));
+        for (let i = 0; i < posAttr.count; i += step) {
+          tmpVec.fromBufferAttribute(posAttr, i).applyMatrix4(child.matrixWorld);
+          if (
+            tmpVec.y >= 4.2 &&
+            tmpVec.y <= 9.2 &&
+            Math.abs(tmpVec.x) >= 3.8 &&
+            Math.abs(tmpVec.x) <= 9.0 &&
+            Math.abs(tmpVec.z) <= 12.5
+          ) {
+            const qIdx = (tmpVec.x < 0 ? 0 : 1) + (tmpVec.z < 0 ? 0 : 2);
+            quadrants[qIdx].x += tmpVec.x;
+            quadrants[qIdx].y += tmpVec.y;
+            quadrants[qIdx].z += tmpVec.z;
+            quadrants[qIdx].n += 1;
           }
         }
-      });
+      }
+
+      if (arenaModel === "/TacPadel.glb") {
+        mats.forEach((mat: any) => {
+          if (!mat) return;
+          if (isLamp) {
+            if (mat.emissive) {
+              mat.emissiveIntensity = Math.min(Math.max(mat.emissiveIntensity ?? 1.4, 1.4), 1.75);
+            }
+          } else if (isGlass) {
+            mat.envMapIntensity = 0.45;
+          } else if (!isCourt) {
+            mat.color = new THREE.Color("#0c1322");
+            mat.roughness = 0.25;
+            mat.metalness = 0.72;
+            mat.envMapIntensity = 1.4;
+          } else {
+            mat.roughness = 0.28;
+            mat.metalness = 0.1;
+            mat.envMapIntensity = 1.05;
+          }
+        });
+      }
+    });
+
+    if (quadrants.every((q) => q.n > 0)) {
+      setFloodlightPositions(
+        quadrants.map((q) => [q.x / q.n, q.y / q.n, q.z / q.n] as [number, number, number])
+      );
+    } else {
+      setFloodlightPositions(DEFAULT_FLOODLIGHT_POSITIONS);
     }
 
     return () => {
@@ -1097,7 +1297,10 @@ const CourtFloor = React.memo(function CourtFloor(props: ScoreboardProps) {
 
   return (
     <group name="Environment">
-      <primitive object={scene} rotation={[0, Math.PI / 2, 0]} />
+      <group ref={arenaGroupRef}>
+        <primitive object={scene} rotation={[0, Math.PI / 2, 0]} />
+      </group>
+      <StadiumFloodlights positions={floodlightPositions} lowQuality={lowQuality} />
       <OfficialCourtLines />
       <HologramBanner lowQuality={lowQuality} />
       <TribuneBanners userTeamName={resolvedUserTeamName} aiTeamName={aiTeamName} />
