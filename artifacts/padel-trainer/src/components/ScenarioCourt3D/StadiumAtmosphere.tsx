@@ -3,96 +3,100 @@ import * as THREE from "three";
 import { useFrame } from "@react-three/fiber";
 
 // =========================================================================
-// ZENTRALE ATMOSPHÄREN-STEUERUNG (Hier einfach testen, drehen & an/aus schalten)
+// ZENTRALE ATMOSPHÄREN-STEUERUNG (Kein Schnee, reine Finals-Hallen-Optik)
 // =========================================================================
 export const ATMOSPHERE_CONFIG = {
-  /** Ferner Hallen-Dunst: startet erst HINTER Court & LED-Wand (~34,5 m) */
+  /** Ferner Hallen-Dunst: greift erst HINTER Court & LED-Wand */
   fog: {
     enabled: true,
-    color: "#040d26",
-    near: 36,
-    far: 92,
+    color: "#030b20",
+    near: 38,
+    far: 96,
   },
 
-  /** Tiefblauer Premier-Padel-Hallenhorizont statt reinem Schwarz im Hintergrund */
+  /** Tiefblauer Hallen-Horizont statt flachem Schwarz an den Rändern */
   arenaBackdrop: {
     enabled: true,
     baseColor: "#020614",
-    glowColor: "#0d2b7a",
-    intensity: 0.72, // 0.3 = sehr dezent, 1.0 = kräftiges Hallenblau
+    glowColor: "#0c2569",
+    intensity: 0.65,
   },
 
-  /** 4 weiche Scheinwerfer-Halos direkt an den Strahler-Köpfen */
-  floodlights: {
+  /** Feste Hallen-Deckenstrahler hoch oben an der Traverse (Broadcast-Optik) */
+  overheadRig: {
     enabled: true,
-    coreScale: 2.4,
-    haloScale: 5.6,
-    coreOpacity: 0.42,
-    haloOpacity: 0.22,
-    positions: [
-      [-5.35, 6.15, -8.8],
-      [5.35, 6.15, -8.8],
-      [-5.35, 6.15, 8.8],
-      [5.35, 6.15, 8.8],
-    ] as [number, number, number][],
+    opacity: 0.52,
+    flareWidth: 5.4,
+    flareHeight: 1.5,
   },
 
-  /** Dezente Kamera-Blitze auf den abgedunkelten Tribünen (Welle bei Punkt/Winner) */
-  crowdFlashes: {
+  /** Langsame Event-Lichtstrahlen weit HINTER der LED-Wand (reagieren auf Punkte/Winner) */
+  stadiumBeams: {
     enabled: true,
-    count: 20,
-    idleRate: 0.35, // Blitze pro Sekunde im normalen Spielverlauf
-    size: 26,
+    baseOpacity: 0.085,
+    celebrationOpacity: 0.17,
+    swaySpeed: 0.35,
   },
 
-  /** Feine schwebende Lichtpartikel in der oberen Hallenluft (im Eco-Modus aus) */
-  airMotes: {
+  /** Sanfter blauer Licht-Überlauf des beleuchteten Courts auf den dunklen Hallenboden */
+  courtFloorSpill: {
     enabled: true,
-    count: 65,
-    opacity: 0.16,
-    size: 9,
+    color: "#1d4ed8",
+    opacity: 0.22,
   },
 };
 
 export interface StadiumAtmosphereProps {
-  /** Eco-Modus aus ScenarioCourt3D */
   lowQuality?: boolean;
-  /** Löst bei Punktänderung eine kurze Kamera-Blitz-Welle im Publikum aus */
   playerScore?: number | string;
   aiScore?: number | string;
-  /** Löst bei Winner ("perfect") eine zusätzliche Blitz-Welle aus */
   turnResult?: string | null;
-  /** Im Taktik-Trainer ohne Zuschauer auf true setzen */
   hideCrowdFlashes?: boolean;
 }
 
 const NO_RAYCAST = () => null;
 
-// Erzeugt eine weiche Radial-Textur für die Flutlicht-Halos (einmalig im Speicher)
-function createRadialGlowTexture(innerRgba: string, midRgba: string, outerRgba: string) {
+// Erzeugt eine horizontale Broadcast-Scheinwerfer-Textur (wie echte Stadionkameras)
+function createAnamorphicFlareTexture(coreColor: string, midColor: string, outerColor: string) {
   if (typeof document === "undefined") return null;
-  const size = 128;
+  const w = 256;
+  const h = 128;
   const canvas = document.createElement("canvas");
-  canvas.width = size;
-  canvas.height = size;
+  canvas.width = w;
+  canvas.height = h;
   const ctx = canvas.getContext("2d");
   if (!ctx) return null;
 
-  const half = size / 2;
-  const grad = ctx.createRadialGradient(half, half, 0, half, half, half);
-  grad.addColorStop(0.0, innerRgba);
-  grad.addColorStop(0.28, midRgba);
-  grad.addColorStop(1.0, outerRgba);
+  const cx = w / 2;
+  const cy = h / 2;
 
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, size, size);
+  // Breiter, weicher horizontaler Lichtstreifen
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.scale(1.0, 0.28);
+  const streakGrad = ctx.createRadialGradient(0, 0, 0, 0, 0, w * 0.48);
+  streakGrad.addColorStop(0.0, coreColor);
+  streakGrad.addColorStop(0.22, midColor);
+  streakGrad.addColorStop(0.6, outerColor);
+  streakGrad.addColorStop(1.0, "rgba(0,0,0,0)");
+  ctx.fillStyle = streakGrad;
+  ctx.fillRect(-w / 2, -w / 2, w, w);
+  ctx.restore();
+
+  // Kompakter heller Lampenkern in der Mitte
+  const coreGrad = ctx.createRadialGradient(cx, cy, 0, cx, cy, h * 0.42);
+  coreGrad.addColorStop(0.0, "rgba(255, 255, 255, 0.95)");
+  coreGrad.addColorStop(0.28, midColor);
+  coreGrad.addColorStop(1.0, "rgba(0,0,0,0)");
+  ctx.fillStyle = coreGrad;
+  ctx.fillRect(0, 0, w, h);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.needsUpdate = true;
   return tex;
 }
 
-// --- 1. TIEFBLAUER HALLEN-HORIZONT (VERTIKALER VERLAUF + DEZENTE DECKEN-LICHTSTREIFEN) ---
+// --- 1. TIEFBLAUER HALLEN-HORIZONT ---
 const ArenaBlueBackdrop = React.memo(function ArenaBlueBackdrop() {
   const material = useMemo(
     () =>
@@ -120,11 +124,8 @@ const ArenaBlueBackdrop = React.memo(function ArenaBlueBackdrop() {
           uniform float uIntensity;
 
           void main() {
-            // Weiches blaues Band auf Höhe der oberen Hallenränge & Hallendecke
-            float band = exp(-pow((vUv.y - 0.56) * 4.2, 2.0));
-            // Dezente vertikale Hallenscheinwerfer-Schimmer entlang des Rings
-            float rays = 0.78 + 0.22 * sin(vUv.x * 62.8318);
-            float mixAmt = clamp(band * rays * uIntensity, 0.0, 0.9);
+            float upperBand = exp(-pow((vUv.y - 0.58) * 4.4, 2.0));
+            float mixAmt = clamp(upperBand * uIntensity, 0.0, 0.85);
             vec3 col = mix(uBaseColor, uGlowColor, mixAmt);
             gl_FragColor = vec4(col, 1.0);
           }
@@ -146,23 +147,23 @@ const ArenaBlueBackdrop = React.memo(function ArenaBlueBackdrop() {
   );
 });
 
-// --- 2. KOMPAKTE FLUTLICHT-HALOS AN DEN 4 MASTEN ---
-const FloodlightHalos = React.memo(function FloodlightHalos({
+// --- 2. FESTE STADION-DECKENTRAVERSE (PREMIER-PADEL-SCHEINWERFERKRANZ OBEN) ---
+const OverheadStadiumRig = React.memo(function OverheadStadiumRig({
   lowQuality,
 }: {
   lowQuality: boolean;
 }) {
-  const { coreTex, haloTex } = useMemo(
+  const { blueFlare, cyanFlare } = useMemo(
     () => ({
-      coreTex: createRadialGlowTexture(
-        "rgba(240, 249, 255, 1.0)",
-        "rgba(186, 230, 253, 0.45)",
-        "rgba(56, 189, 248, 0.0)"
+      blueFlare: createAnamorphicFlareTexture(
+        "rgba(224, 242, 254, 0.95)",
+        "rgba(59, 130, 246, 0.55)",
+        "rgba(29, 78, 216, 0.14)"
       ),
-      haloTex: createRadialGlowTexture(
-        "rgba(96, 165, 250, 0.65)",
-        "rgba(37, 99, 235, 0.22)",
-        "rgba(15, 23, 42, 0.0)"
+      cyanFlare: createAnamorphicFlareTexture(
+        "rgba(236, 254, 255, 0.95)",
+        "rgba(56, 189, 248, 0.5)",
+        "rgba(14, 116, 144, 0.12)"
       ),
     }),
     []
@@ -170,274 +171,238 @@ const FloodlightHalos = React.memo(function FloodlightHalos({
 
   useEffect(() => {
     return () => {
-      coreTex?.dispose();
-      haloTex?.dispose();
+      blueFlare?.dispose();
+      cyanFlare?.dispose();
     };
-  }, [coreTex, haloTex]);
+  }, [blueFlare, cyanFlare]);
 
-  if (!coreTex || !haloTex) return null;
+  const lights = useMemo(() => {
+    const items: { pos: [number, number, number]; variant: "blue" | "cyan"; scale: number }[] = [
+      // Obere Traverse weit hinter der LED-Wand (links & rechts symmetrisch)
+      { pos: [-11.5, 10.6, -15.2], variant: "blue", scale: 1.0 },
+      { pos: [-7.8, 10.9, -15.5], variant: "cyan", scale: 1.1 },
+      { pos: [-4.2, 11.1, -15.6], variant: "blue", scale: 0.95 },
+      { pos: [4.2, 11.1, -15.6], variant: "blue", scale: 0.95 },
+      { pos: [7.8, 10.9, -15.5], variant: "cyan", scale: 1.1 },
+      { pos: [11.5, 10.6, -15.2], variant: "blue", scale: 1.0 },
+      // Seitliche Hallen-Traversen hoch über den Tribünen
+      { pos: [-16.2, 9.8, -6.5], variant: "blue", scale: 0.85 },
+      { pos: [-16.2, 9.8, 2.5], variant: "blue", scale: 0.85 },
+      { pos: [16.2, 9.8, -6.5], variant: "blue", scale: 0.85 },
+      { pos: [16.2, 9.8, 2.5], variant: "blue", scale: 0.85 },
+    ];
+    return lowQuality ? items.slice(0, 6) : items;
+  }, [lowQuality]);
 
-  const cfg = ATMOSPHERE_CONFIG.floodlights;
-  const opacityMult = lowQuality ? 0.7 : 1.0;
+  if (!blueFlare || !cyanFlare) return null;
+
+  const cfg = ATMOSPHERE_CONFIG.overheadRig;
 
   return (
-    <group name="FloodlightHalos">
-      {cfg.positions.map((pos, idx) => (
-        <group key={`fl-halo-${idx}`} position={pos}>
-          {/* Breiter, tiefblauer Hallen-Schimmer */}
-          <sprite scale={[cfg.haloScale, cfg.haloScale, 1]} raycast={NO_RAYCAST}>
-            <spriteMaterial
-              map={haloTex}
-              transparent
-              opacity={cfg.haloOpacity * opacityMult}
-              blending={THREE.AdditiveBlending}
-              depthWrite={false}
-              toneMapped={true}
-            />
-          </sprite>
-          {/* Helles, kompaktes Scheinwerfer-Zentrum */}
-          <sprite scale={[cfg.coreScale, cfg.coreScale, 1]} raycast={NO_RAYCAST}>
-            <spriteMaterial
-              map={coreTex}
-              transparent
-              opacity={cfg.coreOpacity * opacityMult}
-              blending={THREE.AdditiveBlending}
-              depthWrite={false}
-              toneMapped={true}
-            />
-          </sprite>
-        </group>
+    <group name="OverheadStadiumRig">
+      {lights.map((light, idx) => (
+        <sprite
+          key={`rig-${idx}`}
+          position={light.pos}
+          scale={[cfg.flareWidth * light.scale, cfg.flareHeight * light.scale, 1]}
+          raycast={NO_RAYCAST}
+        >
+          <spriteMaterial
+            map={light.variant === "cyan" ? cyanFlare : blueFlare}
+            transparent
+            opacity={cfg.opacity}
+            blending={THREE.AdditiveBlending}
+            depthWrite={false}
+            toneMapped={true}
+          />
+        </sprite>
       ))}
     </group>
   );
 });
 
-// --- 3. DEZENTE KAMERA-BLITZE IM PUBLIKUM (1 DRAW-CALL) ---
-function CrowdCameraFlashes({
+// --- 3. LANGSAME EVENT-LICHTSÄULEN HINTER DER LED-WAND (KEINE KANTEN, KEIN COURT-OVERLAP) ---
+function BackgroundStadiumBeams({
   playerScore,
   aiScore,
   turnResult,
-  lowQuality,
 }: {
   playerScore?: number | string;
   aiScore?: number | string;
   turnResult?: string | null;
-  lowQuality: boolean;
 }) {
-  const count = lowQuality
-    ? Math.max(8, Math.floor(ATMOSPHERE_CONFIG.crowdFlashes.count * 0.5))
-    : ATMOSPHERE_CONFIG.crowdFlashes.count;
-
-  const burstTimerRef = useRef(0);
+  const beamRefs = useRef<(THREE.Mesh | null)[]>([]);
+  const celebrateRef = useRef(0);
   const prevScoreRef = useRef(`${playerScore}-${aiScore}`);
   const prevResultRef = useRef(turnResult);
 
-  // Blitz-Welle bei Punkt oder Winner auslösen
   useEffect(() => {
     const key = `${playerScore}-${aiScore}`;
     if (key !== prevScoreRef.current) {
       prevScoreRef.current = key;
-      burstTimerRef.current = 1.6;
+      celebrateRef.current = 1.0;
     }
   }, [playerScore, aiScore]);
 
   useEffect(() => {
     if (turnResult === "perfect" && prevResultRef.current !== "perfect") {
-      burstTimerRef.current = 1.8;
+      celebrateRef.current = 1.0;
     }
     prevResultRef.current = turnResult;
   }, [turnResult]);
 
-  const { geometry, lifetimes, maxLifetimes } = useMemo(() => {
-    const positions = new Float32Array(count * 3);
-    const intensities = new Float32Array(count);
-    const lts = new Float32Array(count);
-    const maxLts = new Float32Array(count);
-
-    for (let i = 0; i < count; i++) {
-      const stand = i % 3;
-      const row = Math.random() * 4.2;
-      const y = 0.25 + row * 0.32 + Math.random() * 0.25;
-
-      let x = 0;
-      let z = 0;
-      if (stand === 0) {
-        // Linke Tribüne
-        x = -(11.8 + row * 0.6);
-        z = -6.0 + Math.random() * 15.0;
-      } else if (stand === 1) {
-        // Rechte Tribüne
-        x = 11.8 + row * 0.6;
-        z = -6.0 + Math.random() * 15.0;
-      } else {
-        // Hintere Tribüne
-        x = -8.0 + Math.random() * 15.5;
-        z = 18.4 + row * 0.58;
-      }
-
-      positions[i * 3] = x;
-      positions[i * 3 + 1] = y;
-      positions[i * 3 + 2] = z;
-      intensities[i] = 0;
-      lts[i] = -1;
-      maxLts[i] = 0.16;
-    }
-
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
-    geo.setAttribute("aIntensity", new THREE.BufferAttribute(intensities, 1));
-    return { geometry: geo, lifetimes: lts, maxLifetimes: maxLts };
-  }, [count]);
-
-  const material = useMemo(
-    () =>
-      new THREE.ShaderMaterial({
-        transparent: true,
-        depthWrite: false,
-        blending: THREE.AdditiveBlending,
-        fog: false,
-        toneMapped: true,
-        uniforms: {
-          uBaseSize: { value: ATMOSPHERE_CONFIG.crowdFlashes.size },
-        },
-        vertexShader: `
-          attribute float aIntensity;
-          varying float vIntensity;
-          uniform float uBaseSize;
-          void main() {
-            vIntensity = aIntensity;
-            vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
-            float distScale = clamp(24.0 / max(8.0, -mvPosition.z), 0.45, 1.6);
-            gl_PointSize = aIntensity > 0.01 ? uBaseSize * distScale * (0.65 + 0.5 * aIntensity) : 0.0;
-            gl_Position = projectionMatrix * mvPosition;
-          }
-        `,
-        fragmentShader: `
-          varying float vIntensity;
-          void main() {
-            if (vIntensity <= 0.01) discard;
-            vec2 uv = gl_PointCoord - 0.5;
-            float d = length(uv);
-            float core = exp(-d * 11.0);
-            float glintX = exp(-abs(uv.y) * 26.0) * exp(-abs(uv.x) * 5.5);
-            float glintY = exp(-abs(uv.x) * 26.0) * exp(-abs(uv.y) * 5.5);
-            float alpha = clamp(core + (glintX + glintY) * 0.45, 0.0, 1.0) * vIntensity * 0.85;
-            gl_FragColor = vec4(0.92, 0.96, 1.0, alpha);
-          }
-        `,
-      }),
-    []
-  );
-
-  useEffect(() => {
-    return () => {
-      geometry.dispose();
-      material.dispose();
-    };
-  }, [geometry, material]);
-
-  useFrame((_, delta) => {
-    const safeDelta = Math.min(delta, 0.1);
-    if (burstTimerRef.current > 0) {
-      burstTimerRef.current = Math.max(0, burstTimerRef.current - safeDelta);
-    }
-
-    const attr = geometry.getAttribute("aIntensity") as THREE.BufferAttribute;
-    const arr = attr.array as Float32Array;
-    const rate =
-      burstTimerRef.current > 0
-        ? ATMOSPHERE_CONFIG.crowdFlashes.idleRate * 9.5
-        : ATMOSPHERE_CONFIG.crowdFlashes.idleRate;
-    const triggerProb = (rate * safeDelta) / count;
-    let dirty = false;
-
-    for (let i = 0; i < count; i++) {
-      if (lifetimes[i] >= 0) {
-        lifetimes[i] += safeDelta;
-        const p = lifetimes[i] / maxLifetimes[i];
-        if (p >= 1) {
-          lifetimes[i] = -1;
-          arr[i] = 0;
-        } else {
-          // Schnelles Aufblitzen, weiches Ausklingen
-          arr[i] = p < 0.2 ? p / 0.2 : Math.pow(1 - (p - 0.2) / 0.8, 2.2);
-        }
-        dirty = true;
-      } else if (Math.random() < triggerProb) {
-        lifetimes[i] = 0;
-        maxLifetimes[i] = 0.13 + Math.random() * 0.1;
-        arr[i] = 0.2;
-        dirty = true;
-      }
-    }
-
-    if (dirty) {
-      attr.needsUpdate = true;
-    }
-  });
-
-  return <points geometry={geometry} material={material} raycast={NO_RAYCAST} />;
-}
-
-// --- 4. FEINE LICHTPARTIKEL IN DER HALLENLUFT (IM ECO-MODUS AUS) ---
-function ArenaAirMotes() {
-  const count = ATMOSPHERE_CONFIG.airMotes.count;
-  const pointsRef = useRef<THREE.Points>(null);
-
-  const geometry = useMemo(() => {
-    const positions = new Float32Array(count * 3);
-    const phases = new Float32Array(count);
-
-    for (let i = 0; i < count; i++) {
-      positions[i * 3] = (Math.random() - 0.5) * 14.0;
-      positions[i * 3 + 1] = 2.6 + Math.random() * 6.8;
-      positions[i * 3 + 2] = (Math.random() - 0.5) * 20.0;
-      phases[i] = Math.random() * Math.PI * 2;
-    }
-
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
-    geo.setAttribute("aPhase", new THREE.BufferAttribute(phases, 1));
+  const beamGeo = useMemo(() => {
+    // Basis unten bei y=0, öffnet sich weich nach oben in die Hallendecke
+    const geo = new THREE.CylinderGeometry(2.6, 0.22, 16, 18, 1, true);
+    geo.translate(0, 8, 0);
     return geo;
-  }, [count]);
+  }, []);
 
+  const beamSpecs = useMemo(
+    () => [
+      { pos: [-11.0, 0.2, -14.8] as [number, number, number], baseTiltZ: -0.26, phase: 0.0, color: "#2563eb" },
+      { pos: [-6.8, 0.2, -15.4] as [number, number, number], baseTiltZ: -0.14, phase: 1.6, color: "#0284c7" },
+      { pos: [6.8, 0.2, -15.4] as [number, number, number], baseTiltZ: 0.14, phase: 3.1, color: "#0284c7" },
+      { pos: [11.0, 0.2, -14.8] as [number, number, number], baseTiltZ: 0.26, phase: 4.7, color: "#2563eb" },
+    ],
+    []
+  );
+
+  const materials = useMemo(
+    () =>
+      beamSpecs.map(
+        (spec) =>
+          new THREE.ShaderMaterial({
+            transparent: true,
+            depthWrite: false,
+            blending: THREE.AdditiveBlending,
+            side: THREE.FrontSide,
+            fog: false,
+            toneMapped: true,
+            uniforms: {
+              uColor: { value: new THREE.Color(spec.color) },
+              uOpacity: { value: ATMOSPHERE_CONFIG.stadiumBeams.baseOpacity },
+            },
+            vertexShader: `
+              varying vec2 vUv;
+              varying vec3 vNormalView;
+              varying vec3 vViewDir;
+              void main() {
+                vUv = uv;
+                vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+                vViewDir = normalize(-mvPosition.xyz);
+                vNormalView = normalize(normalMatrix * normal);
+                gl_Position = projectionMatrix * mvPosition;
+              }
+            `,
+            fragmentShader: `
+              varying vec2 vUv;
+              varying vec3 vNormalView;
+              varying vec3 vViewDir;
+              uniform vec3 uColor;
+              uniform float uOpacity;
+
+              void main() {
+                // Weicher Verlauf unten und oben -> keinerlei harte Kanten
+                float vertical = smoothstep(0.0, 0.18, vUv.y) * smoothstep(1.0, 0.15, vUv.y);
+                float fresnel = pow(abs(dot(normalize(vNormalView), normalize(vViewDir))), 2.2);
+                float alpha = vertical * fresnel * uOpacity;
+                gl_FragColor = vec4(uColor, alpha);
+              }
+            `,
+          })
+      ),
+    [beamSpecs]
+  );
+
+  useEffect(() => {
+    return () => {
+      beamGeo.dispose();
+      materials.forEach((m) => m.dispose());
+    };
+  }, [beamGeo, materials]);
+
+  useFrame(({ clock }, delta) => {
+    const safeDelta = Math.min(delta, 0.1);
+    if (celebrateRef.current > 0) {
+      celebrateRef.current = Math.max(0, celebrateRef.current - safeDelta * 0.45);
+    }
+
+    const t = clock.getElapsedTime();
+    const boost = celebrateRef.current;
+    const speed = ATMOSPHERE_CONFIG.stadiumBeams.swaySpeed * (1 + boost * 1.4);
+    const targetOpacity = THREE.MathUtils.lerp(
+      ATMOSPHERE_CONFIG.stadiumBeams.baseOpacity,
+      ATMOSPHERE_CONFIG.stadiumBeams.celebrationOpacity,
+      boost
+    );
+
+    beamSpecs.forEach((spec, idx) => {
+      const mesh = beamRefs.current[idx];
+      if (mesh) {
+        mesh.rotation.z = spec.baseTiltZ + Math.sin(t * speed + spec.phase) * (0.1 + boost * 0.08);
+        mesh.rotation.x = 0.08 + Math.cos(t * speed * 0.7 + spec.phase) * 0.05;
+      }
+      materials[idx].uniforms.uOpacity.value = targetOpacity;
+    });
+  });
+
+  return (
+    <group name="BackgroundStadiumBeams">
+      {beamSpecs.map((spec, idx) => (
+        <mesh
+          key={`st-beam-${idx}`}
+          ref={(el) => {
+            beamRefs.current[idx] = el;
+          }}
+          position={spec.pos}
+          geometry={beamGeo}
+          material={materials[idx]}
+          raycast={NO_RAYCAST}
+        />
+      ))}
+    </group>
+  );
+}
+
+// --- 4. WEICHER BLAUER LICHT-ÜBERLAUF AM COURT-RAND (KEIN GLANZ, KEIN OVERLAP AUF DEM RASEN) ---
+const CourtPerimeterSpill = React.memo(function CourtPerimeterSpill() {
   const material = useMemo(
     () =>
       new THREE.ShaderMaterial({
         transparent: true,
         depthWrite: false,
         blending: THREE.AdditiveBlending,
-        fog: true,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
         toneMapped: true,
         uniforms: {
-          uTime: { value: 0 },
-          uOpacity: { value: ATMOSPHERE_CONFIG.airMotes.opacity },
-          uSize: { value: ATMOSPHERE_CONFIG.airMotes.size },
+          uColor: { value: new THREE.Color(ATMOSPHERE_CONFIG.courtFloorSpill.color) },
+          uOpacity: { value: ATMOSPHERE_CONFIG.courtFloorSpill.opacity },
         },
         vertexShader: `
-          attribute float aPhase;
-          uniform float uTime;
-          uniform float uSize;
-          varying float vAlpha;
-
+          varying vec2 vLocalPos;
           void main() {
-            vec3 p = position;
-            p.x += sin(uTime * 0.25 + aPhase) * 0.35;
-            p.y += cos(uTime * 0.18 + aPhase * 1.3) * 0.22;
-            vec4 mvPosition = modelViewMatrix * vec4(p, 1.0);
-            float distScale = clamp(20.0 / max(6.0, -mvPosition.z), 0.4, 1.5);
-            gl_PointSize = uSize * distScale;
-            vAlpha = 0.55 + 0.45 * sin(uTime * 0.7 + aPhase * 2.0);
-            gl_Position = projectionMatrix * mvPosition;
+            vLocalPos = position.xy;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
           }
         `,
         fragmentShader: `
+          varying vec2 vLocalPos;
+          uniform vec3 uColor;
           uniform float uOpacity;
-          varying float vAlpha;
+
           void main() {
-            float d = length(gl_PointCoord - 0.5);
-            float alpha = smoothstep(0.5, 0.08, d) * uOpacity * vAlpha;
-            gl_FragColor = vec4(0.75, 0.88, 1.0, alpha);
+            // Exakte Rechteck-Distanz um das 10m x 20m Spielfeld (innerhalb = 0)
+            vec2 halfCourt = vec2(5.05, 10.05);
+            vec2 q = abs(vLocalPos) - halfCourt;
+            float distOutside = length(max(q, 0.0));
+
+            if (distOutside <= 0.001) discard;
+
+            float falloff = exp(-distOutside * 0.42) * smoothstep(0.0, 0.35, distOutside);
+            float alpha = falloff * uOpacity;
+            gl_FragColor = vec4(uColor, alpha);
           }
         `,
       }),
@@ -446,27 +411,30 @@ function ArenaAirMotes() {
 
   useEffect(() => {
     return () => {
-      geometry.dispose();
       material.dispose();
     };
-  }, [geometry, material]);
+  }, [material]);
 
-  useFrame(({ clock }) => {
-    material.uniforms.uTime.value = clock.getElapsedTime();
-  });
-
-  return <points ref={pointsRef} geometry={geometry} material={material} raycast={NO_RAYCAST} />;
-}
+  return (
+    <mesh
+      position={[0, 0.012, 0]}
+      rotation={[-Math.PI / 2, 0, 0]}
+      material={material}
+      raycast={NO_RAYCAST}
+    >
+      <planeGeometry args={[24, 34]} />
+    </mesh>
+  );
+});
 
 // =========================================================================
-// HAUPTKOMPONENTE: EINFACH ALS 1 ZEILE IN <Canvas> LEGEN
+// HAUPTKOMPONENTE
 // =========================================================================
 const StadiumAtmosphere = React.memo(function StadiumAtmosphere({
   lowQuality = false,
   playerScore,
   aiScore,
   turnResult,
-  hideCrowdFlashes = false,
 }: StadiumAtmosphereProps) {
   return (
     <group name="StadiumAtmosphere">
@@ -483,18 +451,17 @@ const StadiumAtmosphere = React.memo(function StadiumAtmosphere({
 
       {ATMOSPHERE_CONFIG.arenaBackdrop.enabled && <ArenaBlueBackdrop />}
 
-      {ATMOSPHERE_CONFIG.floodlights.enabled && <FloodlightHalos lowQuality={lowQuality} />}
+      {ATMOSPHERE_CONFIG.overheadRig.enabled && <OverheadStadiumRig lowQuality={lowQuality} />}
 
-      {ATMOSPHERE_CONFIG.crowdFlashes.enabled && !hideCrowdFlashes && (
-        <CrowdCameraFlashes
+      {ATMOSPHERE_CONFIG.stadiumBeams.enabled && !lowQuality && (
+        <BackgroundStadiumBeams
           playerScore={playerScore}
           aiScore={aiScore}
           turnResult={turnResult}
-          lowQuality={lowQuality}
         />
       )}
 
-      {ATMOSPHERE_CONFIG.airMotes.enabled && !lowQuality && <ArenaAirMotes />}
+      {ATMOSPHERE_CONFIG.courtFloorSpill.enabled && <CourtPerimeterSpill />}
     </group>
   );
 });
