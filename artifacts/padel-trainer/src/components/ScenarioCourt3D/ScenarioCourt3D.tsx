@@ -348,13 +348,11 @@ function DynamicActionCamera({
       const exitSign = Math.abs(exitX) > 0.4 ? Math.sign(exitX) : hitToRight ? 1 : -1;
 
       if (!isOpponent) {
-        // Leicht gegenüber der Ausflugseite positionieren -> maximaler 3/4-Winkel auf den Ball über die 3m-Wand
         const camX = -exitSign * 3.8;
         const camY = meta.exitedCourt === "por_3" ? 9.2 : 9.8;
         const camZ = 16.4;
         targetPos.current.set(camX, camY, camZ);
       } else {
-        // Bei gegnerischem Por-3 bleibt die Kamera sauber hinter dem Glas und dreht mit dem Ball mit
         targetPos.current.set(-exitSign * 3.0, 11.4, 21.4);
       }
 
@@ -362,7 +360,6 @@ function DynamicActionCamera({
         targetLook.current.set(0, 0.4, -2.5);
         lookSpeed = 3.2;
       } else {
-        // Aktiv dem Ball hinterherblicken (inkl. Flughöhe über der Seitenwand)
         const clampedLookX = THREE.MathUtils.clamp(ball.x * 0.92, -7.8, 7.8);
         const clampedLookY = THREE.MathUtils.clamp(ball.y * 0.88 + 0.35, 0.8, 6.2);
         const clampedLookZ = THREE.MathUtils.clamp(ball.z * 0.9, -11.5, 11.0);
@@ -407,7 +404,6 @@ function DynamicActionCamera({
     currentLook.current.lerp(targetLook.current, Math.min(1, lookSpeed * safeDelta));
     camera.lookAt(currentLook.current);
 
-    // Impact-Shake nur bei Smash-/Power-Winnern (niemals beim Ass)
     if ((isBallTrackWinner || isFinisher) && timeSinceSubmit.current > 0.32) {
       const shakeDuration = isBallTrackWinner ? 0.28 : 0.22;
       const shakeProgress = (timeSinceSubmit.current - 0.32) / shakeDuration;
@@ -632,7 +628,7 @@ export default function ScenarioCourt3D(props: Props) {
           gl={{
             antialias: true,
             toneMapping: THREE.ACESFilmicToneMapping,
-            toneMappingExposure: 1.12,
+            toneMappingExposure: 1.15,
             powerPreference: "high-performance"
           }}
           onCreated={({ gl }) => {
@@ -645,10 +641,11 @@ export default function ScenarioCourt3D(props: Props) {
         >
           <color attach="background" args={['#02050d']} />
 
-          {/* Ausgewogene Arena-Beleuchtung: klar & hell ohne milchigen Schleier */}
-          <ambientLight intensity={0.32} color="#1e293b" />
-          <directionalLight position={[0, 20, -10]} intensity={1.35} color="#ffffff" castShadow={false} />
-          <Environment preset="city" environmentIntensity={0.75} />
+          {/* Stadion-Flutlicht-Setup: steiles Oberlicht + Hemisphere für klaren, hellen Court */}
+          <ambientLight intensity={0.28} color="#cbd5e1" />
+          <hemisphereLight args={["#e0f2fe", "#0c1428", 0.55]} />
+          <directionalLight position={[0, 22, 6]} intensity={1.55} color="#f8fafc" castShadow={false} />
+          <Environment preset="city" environmentIntensity={0.8} />
 
           <Suspense fallback={<Html center className="text-white font-bold tracking-widest uppercase">{t("court_loading_arena")}</Html>}>
 
@@ -725,7 +722,6 @@ export default function ScenarioCourt3D(props: Props) {
               shotType={props.positions.ball.type}
               exitedCourt={porExitType}
               gameOver={props.gameOver}
-
             />
 
             {/* FELDKENNZEICHNUNGEN (A1-E5): Nur im Rookie-Modus (< 2000 TacScore) sichtbar */}
