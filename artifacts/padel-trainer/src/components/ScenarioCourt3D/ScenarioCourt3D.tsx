@@ -18,6 +18,7 @@ import {
   resolveRacketItem,
 } from "../../lib/loadout";
 import { useTranslation } from "../../lib/i18n";
+import StadiumAtmosphere from "./StadiumAtmosphere";
 
 // =========================================================
 // ZENTRALE KAMERA-KONSTANTEN (Näher am Court & klarer Fokus)
@@ -708,6 +709,13 @@ export default function ScenarioCourt3D(props: Props) {
 
             {/* Bloom & Vignette */}
             <Effects lowQuality={ecoMode} />
+
+            <StadiumAtmosphere
+              lowQuality={ecoMode}
+              playerScore={props.playerScore}
+              aiScore={props.aiScore}
+              turnResult={props.turnResult}
+            />
 
             <CourtFloor
               serverId={props.hitterId}
