@@ -641,11 +641,16 @@ export default function ScenarioCourt3D(props: Props) {
         >
           <color attach="background" args={['#02050d']} />
 
-          {/* Stadion-Flutlicht-Setup: steiles Oberlicht + Hemisphere für klaren, hellen Court */}
-          <ambientLight intensity={0.28} color="#cbd5e1" />
-          <hemisphereLight args={["#e0f2fe", "#0c1428", 0.55]} />
-          <directionalLight position={[0, 22, 6]} intensity={1.55} color="#f8fafc" castShadow={false} />
-          <Environment preset="city" environmentIntensity={0.8} />
+                    <ambientLight intensity={0.14} color="#0f2557" />
+          <hemisphereLight args={["#93c5fd", "#030712", ecoMode ? 0.45 : 0.26]} />
+          <directionalLight
+            position={[0, 22, 4]}
+            intensity={ecoMode ? 1.35 : 0.6}
+            color="#f8fafc"
+            castShadow={false}
+          />
+          <Environment preset="night" environmentIntensity={0.22} />
+
 
           <Suspense fallback={<Html center className="text-white font-bold tracking-widest uppercase">{t("court_loading_arena")}</Html>}>
 
