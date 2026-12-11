@@ -22,7 +22,7 @@ const detectLowEndDevice = (): boolean => {
   return false;
 };
 
-// --- STADION-FLUTLICHT (FOKUSSIERTE COURT-AUSLEUCHTUNG OHNE GLANZ-KEGEL) ---
+// --- STADION-FLUTLICHT (FOKUSSIERTER CENTER-COURT-KONTRAST) ---
 const StadiumFloodlights = React.memo(function StadiumFloodlights({
   lowQuality,
 }: {
@@ -32,20 +32,20 @@ const StadiumFloodlights = React.memo(function StadiumFloodlights({
 
   return (
     <group name="StadiumFloodlights">
-      {/* 2 zentrale Oberlichter über beiden Platzhälften -> heller, gleichmäßiger Court, dunkles Stadion-Umfeld */}
+      {/* Starkes Licht gezielt über beiden Platzhälften mit schnellem Abfall zu den Tribünen */}
       <pointLight
-        position={[0, 7.6, -4.6]}
-        color="#f0f7ff"
-        intensity={16}
-        distance={18}
-        decay={1.5}
+        position={[0, 7.2, -4.5]}
+        color="#f0f8ff"
+        intensity={28}
+        distance={17}
+        decay={1.6}
       />
       <pointLight
-        position={[0, 7.6, 4.6]}
-        color="#f0f7ff"
-        intensity={16}
-        distance={18}
-        decay={1.5}
+        position={[0, 7.2, 4.5]}
+        color="#f0f8ff"
+        intensity={28}
+        distance={17}
+        decay={1.6}
       />
     </group>
   );
@@ -220,7 +220,7 @@ const TribuneBanners = React.memo(function TribuneBanners({
   );
 });
 
-// --- HOCHOPTIMIERTE 3D-MEEPLE-ZUSCHAUER ---
+// --- HOCHOPTIMIERTE 3D-MEEPLE-ZUSCHAUER (ABGEDUNKELTE STADION-ATMOSPHÄRE) ---
 function SpectatorCrowd({
   playerScore,
   aiScore,
@@ -330,8 +330,13 @@ function SpectatorCrowd({
     if (refs.some((ref) => !ref.current)) return;
 
     const color = new THREE.Color();
+    const darkBase = new THREE.Color("#0b132b");
+    const teamColor = new THREE.Color();
     for (let i = 0; i < count; i++) {
-      color.set(crowdData[i].baseColor).multiplyScalar(0.4 + Math.random() * 0.6);
+      teamColor.set(crowdData[i].baseColor);
+      // Tiefdunkle Stadion-Silhouette mit nur 14–36 % Teamfarben-Akzent
+      color.copy(darkBase).lerp(teamColor, 0.14 + Math.random() * 0.22);
+      color.multiplyScalar(0.55 + Math.random() * 0.55);
       refs.forEach((ref) => ref.current!.setColorAt(i, color));
     }
     refs.forEach((ref) => {
@@ -411,27 +416,27 @@ function SpectatorCrowd({
     <group>
       <instancedMesh ref={headRef} args={[undefined, undefined, count]} frustumCulled={false}>
         <sphereGeometry args={[0.15, sphereSegs, sphereSegs]} />
-        <meshStandardMaterial transparent opacity={0.8} roughness={0.85} metalness={0} toneMapped={false} />
+        <meshStandardMaterial roughness={0.92} metalness={0} />
       </instancedMesh>
       <instancedMesh ref={torsoRef} args={[undefined, undefined, count]} frustumCulled={false}>
         <capsuleGeometry args={[0.12, 0.3, 2, capSegs]} />
-        <meshStandardMaterial transparent opacity={0.8} roughness={0.85} metalness={0} toneMapped={false} />
+        <meshStandardMaterial roughness={0.92} metalness={0} />
       </instancedMesh>
       <instancedMesh ref={lArmRef} args={[undefined, undefined, count]} frustumCulled={false}>
         <capsuleGeometry args={[0.06, 0.25, 2, capSegs]} />
-        <meshStandardMaterial transparent opacity={0.8} roughness={0.85} metalness={0} toneMapped={false} />
+        <meshStandardMaterial roughness={0.92} metalness={0} />
       </instancedMesh>
       <instancedMesh ref={rArmRef} args={[undefined, undefined, count]} frustumCulled={false}>
         <capsuleGeometry args={[0.06, 0.25, 2, capSegs]} />
-        <meshStandardMaterial transparent opacity={0.8} roughness={0.85} metalness={0} toneMapped={false} />
+        <meshStandardMaterial roughness={0.92} metalness={0} />
       </instancedMesh>
       <instancedMesh ref={lLegRef} args={[undefined, undefined, count]} frustumCulled={false}>
         <capsuleGeometry args={[0.06, 0.25, 2, capSegs]} />
-        <meshStandardMaterial transparent opacity={0.8} roughness={0.85} metalness={0} toneMapped={false} />
+        <meshStandardMaterial roughness={0.92} metalness={0} />
       </instancedMesh>
       <instancedMesh ref={rLegRef} args={[undefined, undefined, count]} frustumCulled={false}>
         <capsuleGeometry args={[0.06, 0.25, 2, capSegs]} />
-        <meshStandardMaterial transparent opacity={0.8} roughness={0.85} metalness={0} toneMapped={false} />
+        <meshStandardMaterial roughness={0.92} metalness={0} />
       </instancedMesh>
     </group>
   );
@@ -1108,11 +1113,11 @@ const CourtFloor = React.memo(function CourtFloor(props: ScoreboardProps) {
             mat.metalness = 0.0;
             mat.envMapIntensity = 0.15;
           } else {
-            // Matter, tiefblauer Stadion-Boden & Tribünen statt grauem Metall-Glanz
-            mat.color = new THREE.Color("#070d1f");
-            mat.roughness = 0.86;
-            mat.metalness = 0.08;
-            mat.envMapIntensity = 0.22;
+            // Matter, tiefdunkler Stadion-Boden & Tribünen für echten Center-Court-Kontrast
+            mat.color = new THREE.Color("#050a18");
+            mat.roughness = 0.9;
+            mat.metalness = 0.05;
+            mat.envMapIntensity = 0.15;
           }
           mat.needsUpdate = true;
         });
