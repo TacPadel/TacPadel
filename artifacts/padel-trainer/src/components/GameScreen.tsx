@@ -4223,146 +4223,236 @@ export default function GameScreen() {
           isIpadScreen ? "min-h-[760px]" : "min-h-[400px] sm:min-h-[500px]"
         } overflow-hidden pointer-events-auto`}
       >
-        {/* --- AUSDAUER HUD OVERLAY --- */}
+        {/* --- AUSDAUER & SPIELERWECHSEL HUD OVERLAY --- */}
         <AnimatePresence>
-          {staminaModeEnabled && !isMenuOpen && !isIntroPlaying && !gameOver && (
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              className="absolute inset-0 z-30 pointer-events-none"
-            >
-              <div className="absolute top-4 left-4 flex flex-col gap-1 w-24 sm:w-32 opacity-80">
-                <div className="flex justify-between items-end">
-                  <span className="text-[9px] font-black text-red-400 uppercase tracking-widest drop-shadow-[0_0_5px_rgba(248,113,113,0.8)]">
-                    {activeAiProfile.p1}
-                  </span>
-                  {stamina.opp1 <=
-                    getAiMaxStamina(tacScore) * activeAiProfile.staminaMult * 0.3 && (
-                    <span className="text-[8px] text-red-500 font-black animate-pulse drop-shadow-[0_0_5px_rgba(239,68,68,0.8)]">
-                      ⚠️ LOW
-                    </span>
-                  )}
-                </div>
-                <div
-                  className={`h-1.5 w-full bg-slate-900/80 rounded-full border overflow-hidden shadow-[0_0_10px_rgba(0,0,0,0.5)] ${
-                    stamina.opp1 <= getAiMaxStamina(tacScore) * activeAiProfile.staminaMult * 0.3
-                      ? "border-red-500/80"
-                      : "border-slate-700"
-                  }`}
-                >
-                  <div
-                    className={`h-full transition-[width] duration-500 ease-out ${
-                      stamina.opp1 <= getAiMaxStamina(tacScore) * activeAiProfile.staminaMult * 0.3
-                        ? "bg-red-500 shadow-[0_0_10px_rgba(239,68,68,0.8)]"
-                        : "bg-gradient-to-r from-red-600 to-red-400"
-                    }`}
-                    style={{
-                      width: `${
-                        (stamina.opp1 /
-                          (getAiMaxStamina(tacScore) * activeAiProfile.staminaMult)) *
-                        100
-                      }%`,
-                    }}
-                  />
-                </div>
-              </div>
+          {!isMenuOpen && !isIntroPlaying && !gameOver && (() => {
+            const canSwitchPlayer = phase === "player_planning" || isTimerPhase;
+            const isYouSelected = canSwitchPlayer && activeChar === "you";
+            const isPartnerSelected = canSwitchPlayer && activeChar === "partner";
 
-              <div className="absolute top-4 right-4 flex flex-col gap-1 w-24 sm:w-32 opacity-80 items-end">
-                <div className="flex justify-between items-end w-full flex-row-reverse">
-                  <span className="text-[9px] font-black text-red-400 uppercase tracking-widest drop-shadow-[0_0_5px_rgba(248,113,113,0.8)]">
-                    {activeAiProfile.p2}
-                  </span>
-                  {stamina.opp2 <=
-                    getAiMaxStamina(tacScore) * activeAiProfile.staminaMult * 0.3 && (
-                    <span className="text-[8px] text-red-500 font-black animate-pulse drop-shadow-[0_0_5px_rgba(239,68,68,0.8)]">
-                      ⚠️ LOW
-                    </span>
-                  )}
-                </div>
-                <div
-                  className={`h-1.5 w-full bg-slate-900/80 rounded-full border overflow-hidden shadow-[0_0_10px_rgba(0,0,0,0.5)] ${
-                    stamina.opp2 <= getAiMaxStamina(tacScore) * activeAiProfile.staminaMult * 0.3
-                      ? "border-red-500/80"
-                      : "border-slate-700"
-                  }`}
-                >
-                  <div
-                    className={`h-full transition-[width] duration-500 ease-out ml-auto ${
-                      stamina.opp2 <= getAiMaxStamina(tacScore) * activeAiProfile.staminaMult * 0.3
-                        ? "bg-red-500 shadow-[0_0_10px_rgba(239,68,68,0.8)]"
-                        : "bg-gradient-to-l from-red-600 to-red-400"
-                    }`}
-                    style={{
-                      width: `${
-                        (stamina.opp2 /
-                          (getAiMaxStamina(tacScore) * activeAiProfile.staminaMult)) *
-                        100
-                      }%`,
-                    }}
-                  />
-                </div>
-              </div>
+            return (
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                className="absolute inset-0 z-30 pointer-events-none"
+              >
+                {staminaModeEnabled && (
+                  <>
+                    <div className="absolute top-4 left-4 flex flex-col gap-1 w-24 sm:w-32 opacity-80">
+                      <div className="flex justify-between items-end">
+                        <span className="text-[9px] font-black text-red-400 uppercase tracking-widest drop-shadow-[0_0_5px_rgba(248,113,113,0.8)]">
+                          {activeAiProfile.p1}
+                        </span>
+                        {stamina.opp1 <=
+                          getAiMaxStamina(tacScore) * activeAiProfile.staminaMult * 0.3 && (
+                          <span className="text-[8px] text-red-500 font-black animate-pulse drop-shadow-[0_0_5px_rgba(239,68,68,0.8)]">
+                            ⚠️ LOW
+                          </span>
+                        )}
+                      </div>
+                      <div
+                        className={`h-1.5 w-full bg-slate-900/80 rounded-full border overflow-hidden shadow-[0_0_10px_rgba(0,0,0,0.5)] ${
+                          stamina.opp1 <=
+                          getAiMaxStamina(tacScore) * activeAiProfile.staminaMult * 0.3
+                            ? "border-red-500/80"
+                            : "border-slate-700"
+                        }`}
+                      >
+                        <div
+                          className={`h-full transition-[width] duration-500 ease-out ${
+                            stamina.opp1 <=
+                            getAiMaxStamina(tacScore) * activeAiProfile.staminaMult * 0.3
+                              ? "bg-red-500 shadow-[0_0_10px_rgba(239,68,68,0.8)]"
+                              : "bg-gradient-to-r from-red-600 to-red-400"
+                          }`}
+                          style={{
+                            width: `${
+                              (stamina.opp1 /
+                                (getAiMaxStamina(tacScore) * activeAiProfile.staminaMult)) *
+                              100
+                            }%`,
+                          }}
+                        />
+                      </div>
+                    </div>
 
-              <div className="absolute bottom-4 left-4 flex flex-col gap-1 w-28 sm:w-36">
-                <div className="flex justify-between items-end">
-                  <span className="text-[10px] font-black text-purple-400 uppercase tracking-widest drop-shadow-[0_0_8px_rgba(168,85,247,0.8)] truncate max-w-[80px]">
-                    {playerName}
-                  </span>
-                  {stamina.you <= MAX_PLAYER_STAMINA * 0.3 && (
-                    <span className="text-[10px] text-red-500 font-black animate-pulse drop-shadow-[0_0_5px_rgba(239,68,68,0.8)]">
-                      ⚠️ LOW
-                    </span>
-                  )}
-                </div>
-                <div
-                  className={`h-2 w-full bg-slate-900/90 rounded-full border overflow-hidden shadow-[0_0_10px_rgba(0,0,0,0.8)] ${
-                    stamina.you <= MAX_PLAYER_STAMINA * 0.3
-                      ? "border-red-500/80"
-                      : "border-slate-700"
-                  }`}
-                >
-                  <div
-                    className={`h-full transition-[width] duration-500 ease-out ${
-                      stamina.you <= MAX_PLAYER_STAMINA * 0.3
-                        ? "bg-red-500 shadow-[0_0_15px_rgba(239,68,68,1)] animate-pulse"
-                        : "bg-gradient-to-r from-purple-600 to-purple-400 shadow-[0_0_10px_rgba(168,85,247,0.5)]"
-                    }`}
-                    style={{ width: `${(stamina.you / MAX_PLAYER_STAMINA) * 100}%` }}
-                  />
-                </div>
-              </div>
+                    <div className="absolute top-4 right-4 flex flex-col gap-1 w-24 sm:w-32 opacity-80 items-end">
+                      <div className="flex justify-between items-end w-full flex-row-reverse">
+                        <span className="text-[9px] font-black text-red-400 uppercase tracking-widest drop-shadow-[0_0_5px_rgba(248,113,113,0.8)]">
+                          {activeAiProfile.p2}
+                        </span>
+                        {stamina.opp2 <=
+                          getAiMaxStamina(tacScore) * activeAiProfile.staminaMult * 0.3 && (
+                          <span className="text-[8px] text-red-500 font-black animate-pulse drop-shadow-[0_0_5px_rgba(239,68,68,0.8)]">
+                            ⚠️ LOW
+                          </span>
+                        )}
+                      </div>
+                      <div
+                        className={`h-1.5 w-full bg-slate-900/80 rounded-full border overflow-hidden shadow-[0_0_10px_rgba(0,0,0,0.5)] ${
+                          stamina.opp2 <=
+                          getAiMaxStamina(tacScore) * activeAiProfile.staminaMult * 0.3
+                            ? "border-red-500/80"
+                            : "border-slate-700"
+                        }`}
+                      >
+                        <div
+                          className={`h-full transition-[width] duration-500 ease-out ml-auto ${
+                            stamina.opp2 <=
+                            getAiMaxStamina(tacScore) * activeAiProfile.staminaMult * 0.3
+                              ? "bg-red-500 shadow-[0_0_10px_rgba(239,68,68,0.8)]"
+                              : "bg-gradient-to-l from-red-600 to-red-400"
+                          }`}
+                          style={{
+                            width: `${
+                              (stamina.opp2 /
+                                (getAiMaxStamina(tacScore) * activeAiProfile.staminaMult)) *
+                              100
+                            }%`,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  </>
+                )}
 
-              <div className="absolute bottom-4 right-4 flex flex-col gap-1 w-28 sm:w-36 items-end">
-                <div className="flex justify-between items-end w-full flex-row-reverse">
-                  <span className="text-[10px] font-black text-cyan-400 uppercase tracking-widest drop-shadow-[0_0_8px_rgba(6,182,212,0.8)] truncate max-w-[110px]">
-                    {partnerName}
-                  </span>
-                  {stamina.partner <= MAX_PLAYER_STAMINA * 0.3 && (
-                    <span className="text-[10px] text-red-500 font-black animate-pulse drop-shadow-[0_0_5px_rgba(239,68,68,0.8)]">
-                      ⚠️ LOW
-                    </span>
-                  )}
-                </div>
-                <div
-                  className={`h-2 w-full bg-slate-900/90 rounded-full border overflow-hidden shadow-[0_0_10px_rgba(0,0,0,0.8)] ${
-                    stamina.partner <= MAX_PLAYER_STAMINA * 0.3
-                      ? "border-red-500/80"
-                      : "border-slate-700"
+                {/* KLICKBARE SPIELER-KARTE LINKS (DU) */}
+                <button
+                  type="button"
+                  disabled={!canSwitchPlayer}
+                  onClick={() => canSwitchPlayer && setActiveChar("you")}
+                  className={`absolute bottom-3 left-3 flex flex-col gap-1.5 w-32 sm:w-40 px-2.5 py-2 rounded-xl border backdrop-blur-md transition-all text-left ${
+                    canSwitchPlayer
+                      ? "pointer-events-auto cursor-pointer active:scale-95"
+                      : "pointer-events-none"
+                  } ${
+                    isYouSelected
+                      ? isTimerPhase
+                        ? "bg-purple-950/85 border-purple-400 shadow-[0_0_18px_rgba(168,85,247,0.55)] scale-[1.03]"
+                        : "bg-purple-950/75 border-purple-400/90 shadow-[0_0_14px_rgba(168,85,247,0.35)]"
+                      : canSwitchPlayer
+                      ? "bg-[#050b18]/80 border-slate-700/90 hover:border-purple-400/70 opacity-85 hover:opacity-100"
+                      : "bg-[#050b18]/60 border-slate-800/70 opacity-75"
                   }`}
                 >
-                  <div
-                    className={`h-full transition-[width] duration-500 ease-out ml-auto ${
-                      stamina.partner <= MAX_PLAYER_STAMINA * 0.3
-                        ? "bg-red-500 shadow-[0_0_15px_rgba(239,68,68,1)] animate-pulse"
-                        : "bg-gradient-to-l from-cyan-600 to-cyan-400 shadow-[0_0_10px_rgba(6,182,212,0.5)]"
-                    }`}
-                    style={{ width: `${(stamina.partner / MAX_PLAYER_STAMINA) * 100}%` }}
-                  />
-                </div>
-              </div>
-            </motion.div>
-          )}
+                  <div className="flex justify-between items-center gap-1 w-full">
+                    <span
+                      className={`text-[10px] font-black uppercase tracking-widest truncate ${
+                        isYouSelected
+                          ? "text-purple-200 drop-shadow-[0_0_8px_rgba(168,85,247,0.85)]"
+                          : "text-purple-400/90"
+                      }`}
+                    >
+                      {playerName}
+                    </span>
+
+                    {staminaModeEnabled && stamina.you <= MAX_PLAYER_STAMINA * 0.3 ? (
+                      <span className="text-[9px] text-red-400 font-black animate-pulse shrink-0">
+                        ⚠️ LOW
+                      </span>
+                    ) : canSwitchPlayer && commands.you.run ? (
+                      <span className="text-[8px] font-black px-1.5 py-0.5 rounded bg-purple-500/25 border border-purple-400/50 text-purple-200 shrink-0">
+                        → {commands.you.run}
+                      </span>
+                    ) : isYouSelected ? (
+                      <span className="w-2 h-2 rounded-full bg-purple-400 shadow-[0_0_8px_rgba(168,85,247,1)] shrink-0" />
+                    ) : canSwitchPlayer ? (
+                      <span className="text-[9px] font-black text-slate-400 shrink-0">⇄</span>
+                    ) : null}
+                  </div>
+
+                  {staminaModeEnabled && (
+                    <div
+                      className={`h-2 w-full bg-slate-900/90 rounded-full border overflow-hidden shadow-[0_0_10px_rgba(0,0,0,0.8)] ${
+                        stamina.you <= MAX_PLAYER_STAMINA * 0.3
+                          ? "border-red-500/80"
+                          : isYouSelected
+                          ? "border-purple-400/60"
+                          : "border-slate-700"
+                      }`}
+                    >
+                      <div
+                        className={`h-full transition-[width] duration-500 ease-out ${
+                          stamina.you <= MAX_PLAYER_STAMINA * 0.3
+                            ? "bg-red-500 shadow-[0_0_15px_rgba(239,68,68,1)] animate-pulse"
+                            : "bg-gradient-to-r from-purple-600 to-purple-400 shadow-[0_0_10px_rgba(168,85,247,0.5)]"
+                        }`}
+                        style={{ width: `${(stamina.you / MAX_PLAYER_STAMINA) * 100}%` }}
+                      />
+                    </div>
+                  )}
+                </button>
+
+                {/* KLICKBARE SPIELER-KARTE RECHTS (PARTNER) */}
+                <button
+                  type="button"
+                  disabled={!canSwitchPlayer}
+                  onClick={() => canSwitchPlayer && setActiveChar("partner")}
+                  className={`absolute bottom-3 right-3 flex flex-col gap-1.5 w-32 sm:w-40 px-2.5 py-2 rounded-xl border backdrop-blur-md transition-all text-right items-end ${
+                    canSwitchPlayer
+                      ? "pointer-events-auto cursor-pointer active:scale-95"
+                      : "pointer-events-none"
+                  } ${
+                    isPartnerSelected
+                      ? isTimerPhase
+                        ? "bg-cyan-950/85 border-cyan-400 shadow-[0_0_18px_rgba(6,182,212,0.55)] scale-[1.03]"
+                        : "bg-cyan-950/75 border-cyan-400/90 shadow-[0_0_14px_rgba(6,182,212,0.35)]"
+                      : canSwitchPlayer
+                      ? "bg-[#050b18]/80 border-slate-700/90 hover:border-cyan-400/70 opacity-85 hover:opacity-100"
+                      : "bg-[#050b18]/60 border-slate-800/70 opacity-75"
+                  }`}
+                >
+                  <div className="flex justify-between items-center gap-1 w-full flex-row-reverse">
+                    <span
+                      className={`text-[10px] font-black uppercase tracking-widest truncate ${
+                        isPartnerSelected
+                          ? "text-cyan-200 drop-shadow-[0_0_8px_rgba(6,182,212,0.85)]"
+                          : "text-cyan-400/90"
+                      }`}
+                    >
+                      {partnerName}
+                    </span>
+
+                    {staminaModeEnabled && stamina.partner <= MAX_PLAYER_STAMINA * 0.3 ? (
+                      <span className="text-[9px] text-red-400 font-black animate-pulse shrink-0">
+                        ⚠️ LOW
+                      </span>
+                    ) : canSwitchPlayer && commands.partner.run ? (
+                      <span className="text-[8px] font-black px-1.5 py-0.5 rounded bg-cyan-500/25 border border-cyan-400/50 text-cyan-200 shrink-0">
+                        → {commands.partner.run}
+                      </span>
+                    ) : isPartnerSelected ? (
+                      <span className="w-2 h-2 rounded-full bg-cyan-400 shadow-[0_0_8px_rgba(6,182,212,1)] shrink-0" />
+                    ) : canSwitchPlayer ? (
+                      <span className="text-[9px] font-black text-slate-400 shrink-0">⇄</span>
+                    ) : null}
+                  </div>
+
+                  {staminaModeEnabled && (
+                    <div
+                      className={`h-2 w-full bg-slate-900/90 rounded-full border overflow-hidden shadow-[0_0_10px_rgba(0,0,0,0.8)] ${
+                        stamina.partner <= MAX_PLAYER_STAMINA * 0.3
+                          ? "border-red-500/80"
+                          : isPartnerSelected
+                          ? "border-cyan-400/60"
+                          : "border-slate-700"
+                      }`}
+                    >
+                      <div
+                        className={`h-full transition-[width] duration-500 ease-out ml-auto ${
+                          stamina.partner <= MAX_PLAYER_STAMINA * 0.3
+                            ? "bg-red-500 shadow-[0_0_15px_rgba(239,68,68,1)] animate-pulse"
+                            : "bg-gradient-to-l from-cyan-600 to-cyan-400 shadow-[0_0_10px_rgba(6,182,212,0.5)]"
+                        }`}
+                        style={{ width: `${(stamina.partner / MAX_PLAYER_STAMINA) * 100}%` }}
+                      />
+                    </div>
+                  )}
+                </button>
+              </motion.div>
+            );
+          })()}
         </AnimatePresence>
 
         <div className="absolute inset-0 z-10 w-full h-full">
@@ -4569,36 +4659,60 @@ export default function GameScreen() {
             )}
 
             {isTimerPhase ? (
-              <div className="flex gap-3 w-full mb-2 h-14">
-                <button
-                  onClick={() => setActiveChar("you")}
-                  className={`flex-1 rounded-xl border-2 font-black tracking-widest uppercase transition-all flex flex-col items-center justify-center gap-0.5 ${
-                    activeChar === "you"
-                      ? "bg-purple-900/40 border-purple-500 text-purple-300 shadow-[0_0_15px_rgba(168,85,247,0.4)] scale-105 z-10"
-                      : "bg-slate-900/60 border-slate-800 text-slate-500 opacity-80 hover:bg-slate-800"
+              <div
+                className={`w-full mb-2 min-h-[42px] px-3 py-1.5 rounded-lg border flex items-center justify-between gap-2 transition-colors ${
+                  hasGlassLock
+                    ? "bg-orange-950/45 border-orange-500/60 shadow-[0_0_12px_rgba(249,115,22,0.2)]"
+                    : activeChar === "you"
+                    ? "bg-purple-950/35 border-purple-500/50"
+                    : "bg-cyan-950/35 border-cyan-500/50"
+                }`}
+              >
+                <div className="flex flex-col leading-tight truncate">
+                  <span
+                    className={`text-[9px] font-black uppercase tracking-widest truncate ${
+                      hasGlassLock
+                        ? "text-orange-300"
+                        : activeChar === "you"
+                        ? "text-purple-300"
+                        : "text-cyan-300"
+                    }`}
+                  >
+                    {hasGlassLock
+                      ? lang === "en"
+                        ? "🪟 GLASS HIT — TAP ORANGE REBOUND ZONE"
+                        : lang === "es"
+                        ? "🪟 CRISTAL — TOCA ZONA NARANJA"
+                        : "🪟 SCHEIBE — ORANGES FELD ANTIPPEN"
+                      : lang === "en"
+                      ? `⚡ TAP INTERCEPT ZONE (${activeChar === "you" ? playerName : partnerName})`
+                      : lang === "es"
+                      ? `⚡ TOCA ZONA DE DEFENSA (${activeChar === "you" ? playerName : partnerName})`
+                      : `⚡ ABFANG-FELD ANTIPPEN (${activeChar === "you" ? playerName : partnerName})`}
+                  </span>
+                  <span className="text-[8px] font-bold text-slate-400 truncate">
+                    {lang === "en"
+                      ? "Switch player via the cards above"
+                      : lang === "es"
+                      ? "Cambia de jugador con las tarjetas de arriba"
+                      : "Spielerwechsel über die Namenskarten oben"}
+                  </span>
+                </div>
+
+                <div
+                  className={`px-2.5 py-1 rounded border text-[10px] font-black uppercase tracking-wider shrink-0 ${
+                    commands[activeChar].run
+                      ? activeChar === "you"
+                        ? "bg-purple-500/20 border-purple-400 text-purple-200"
+                        : "bg-cyan-500/20 border-cyan-400 text-cyan-200"
+                      : "bg-slate-900/70 border-slate-700 text-slate-500"
                   }`}
                 >
-                  <span className="text-sm truncate w-full text-center px-1">
-                    {playerName.toUpperCase()}
-                  </span>
-                  <span className="text-[8px] font-bold opacity-70">{t("game_set_run_path")}</span>
-                </button>
-                <button
-                  onClick={() => setActiveChar("partner")}
-                  className={`flex-1 rounded-xl border-2 font-black tracking-widest uppercase transition-all flex flex-col items-center justify-center gap-0.5 ${
-                    activeChar === "partner"
-                      ? "bg-cyan-900/40 border-cyan-500 text-cyan-300 shadow-[0_0_15px_rgba(6,182,212,0.4)] scale-105 z-10"
-                      : "bg-slate-900/60 border-slate-800 text-slate-500 opacity-80 hover:bg-slate-800"
-                  }`}
-                >
-                  <span className="text-sm truncate w-full text-center px-1">
-                    {partnerName.toUpperCase()}
-                  </span>
-                  <span className="text-[8px] font-bold opacity-70">{t("game_set_run_path")}</span>
-                </button>
+                  {commands[activeChar].run ? `→ ${commands[activeChar].run}` : "—"}
+                </div>
               </div>
             ) : (
-              <div className="grid grid-cols-3 gap-1.5 mb-2">
+              <div className="grid grid-cols-3 gap-1.5 mb-2 min-h-[42px]">
                 <div
                   className={`p-1.5 rounded border text-center ${
                     commands[activeChar].run

@@ -492,6 +492,7 @@ const Real3DPlayer = memo(function Real3DPlayer({
   isHitter,
   onClick,
   disabled,
+  isTimerActive = false,
   modelUrl,
   partnerId,
   racketId = "racket_starter",
@@ -518,6 +519,7 @@ const Real3DPlayer = memo(function Real3DPlayer({
   isHitter?: boolean;
   onClick?: () => void;
   disabled?: boolean;
+  isTimerActive?: boolean;
   modelUrl?: string;
   partnerId?: string | null;
   racketId?: string | null;
@@ -862,9 +864,9 @@ const Real3DPlayer = memo(function Real3DPlayer({
     ? Math.max(0.85, (moveSpeedMps / COURT_RUN_SPEED_MPS) * RUN_ANIMATION_SPEED)
     : RUN_ANIMATION_SPEED;
 
-  // Nur der aktuell NICHT ausgewählte eigene Spieler braucht eine Hitbox (Oberkörper & Kopf).
-  // Beim bereits aktiven Spieler & bei Gegnern gehen alle Klicks direkt aufs Feld darunter durch.
-  const canSelectPlayer = Boolean(onClick && !disabled && !isGlowing);
+  // In der Planungsphase: volle Hitbox + klickbares Namensschild für den inaktiven Partner.
+  // Im schnellen Timer: gar keine 3D-Hitbox -> 100 % freie Kacheln, Wechsel über die HUD-Karten.
+  const canSelectPlayer = Boolean(onClick && !disabled && !isGlowing && !isTimerActive);
 
   let baseColor = "#ef4444";
   if (type === "DU") baseColor = "#a855f7";
@@ -969,10 +971,10 @@ const Real3DPlayer = memo(function Real3DPlayer({
         </PlayerModelErrorBoundary>
       </group>
 
-      {/* Schmale Hitbox NUR auf Oberkörper & Kopf (y = 1.45 bis 2.45) für den inaktiven Mitspieler */}
+      {/* Volle Hitbox (Kopf bis Fuß) NUR in der Planungsphase für den inaktiven Mitspieler */}
       {canSelectPlayer && (
         <mesh
-          position={[0, 1.95, 0]}
+          position={[0, 1.25, 0]}
           onClick={(e) => {
             e.stopPropagation();
             document.body.style.cursor = "default";
@@ -987,15 +989,29 @@ const Real3DPlayer = memo(function Real3DPlayer({
             document.body.style.cursor = "default";
           }}
         >
-          <cylinderGeometry args={[0.34, 0.34, 1.0, 8]} />
+          <cylinderGeometry args={[0.45, 0.45, 2.5, 8]} />
           <meshBasicMaterial transparent opacity={0} depthWrite={false} />
         </mesh>
       )}
 
       {!hidePlayerLabels && (
-        <Html position={[0, 2.55, 0]} center style={{ pointerEvents: "none" }}>
+        <Html
+          position={[0, 2.55, 0]}
+          center
+          style={{ pointerEvents: canSelectPlayer ? "auto" : "none" }}
+        >
           <div
-            className={`px-1.5 py-[1px] rounded border flex items-center justify-center whitespace-nowrap shadow-sm backdrop-blur-sm transition-all ${
+            onClick={
+              canSelectPlayer
+                ? (e) => {
+                    e.stopPropagation();
+                    onClick?.();
+                  }
+                : undefined
+            }
+            className={`px-1.5 py-[1px] rounded border flex items-center justify-center gap-1 whitespace-nowrap shadow-sm backdrop-blur-sm transition-all ${
+              canSelectPlayer ? "cursor-pointer hover:scale-110 active:scale-95" : ""
+            } ${
               isGlowing ? "scale-105 opacity-100" : "scale-100 opacity-85"
             } ${
               type === "DU"
@@ -1008,6 +1024,7 @@ const Real3DPlayer = memo(function Real3DPlayer({
             <span className="text-[7.5px] sm:text-[8.5px] leading-tight font-extrabold tracking-wider uppercase max-w-[68px] truncate drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]">
               {label}
             </span>
+            {canSelectPlayer && <span className="text-[7px] opacity-80 leading-none">⇄</span>}
           </div>
         </Html>
       )}
@@ -2136,6 +2153,7 @@ export default function TacticalData(
         onArrivedAtTarget={props.hitterId === "you" ? handleHitterArrived : undefined}
         onClick={() => props.onPlayerClick && props.onPlayerClick("you")}
         disabled={isLocked || Boolean(props.isIntroActive)}
+        isTimerActive={Boolean(props.isTimerActive)}
         hidePlayerLabels={props.hidePlayerLabels}
       />
 
@@ -2163,6 +2181,7 @@ export default function TacticalData(
         onArrivedAtTarget={props.hitterId === "partner" ? handleHitterArrived : undefined}
         onClick={() => props.onPlayerClick && props.onPlayerClick("partner")}
         disabled={isLocked || Boolean(props.isIntroActive)}
+        isTimerActive={Boolean(props.isTimerActive)}
         hidePlayerLabels={props.hidePlayerLabels}
       />
 
