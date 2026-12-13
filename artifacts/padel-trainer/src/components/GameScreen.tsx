@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from "react";
+import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Capacitor } from "@capacitor/core";
 import { Haptics } from "@capacitor/haptics";
@@ -140,7 +140,7 @@ const getFocusShotType = (shotId?: string | null): string => {
   if (s.includes("chiquita") || s === "vibora") return "CHIQUITA";
   if (s.includes("bandeja")) return "BANDEJA";
   if (s.includes("defense") || s === "block") return "BLOCK";
-  return ""; // Klassik-Technik (shot_classic) hat keinen Fokus-Boost
+  return "";
 };
 
 // --- ROOKIE-HILFE 1: Berechnet automatisch die passende Partner-Abdeckung (< 2000 TacScore) ---
@@ -246,28 +246,23 @@ type Stats = {
   shotsError: number;
 };
 
-const initialStatsData: { player: Stats; ai: Stats } = {
-  player: {
-    winners: 0,
-    aces: 0,
-    unforcedErrors: 0,
-    totalShots: 0,
-    shotsPerfect: 0,
-    shotsSuccess: 0,
-    shotsRecovery: 0,
-    shotsError: 0,
-  },
-  ai: {
-    winners: 0,
-    aces: 0,
-    unforcedErrors: 0,
-    totalShots: 0,
-    shotsPerfect: 0,
-    shotsSuccess: 0,
-    shotsRecovery: 0,
-    shotsError: 0,
-  },
-};
+type MatchStatsState = { player: Stats; ai: Stats };
+
+const createEmptyStats = (): Stats => ({
+  winners: 0,
+  aces: 0,
+  unforcedErrors: 0,
+  totalShots: 0,
+  shotsPerfect: 0,
+  shotsSuccess: 0,
+  shotsRecovery: 0,
+  shotsError: 0,
+});
+
+const createInitialStats = (): MatchStatsState => ({
+  player: createEmptyStats(),
+  ai: createEmptyStats(),
+});
 
 const MAX_PLAYER_STAMINA = 50;
 const STAMINA_REGEN_BETWEEN_ROUNDS = 20;
@@ -293,7 +288,7 @@ const evalRunTactics = (shot: string, runZone: string, oppsAtNet: boolean = fals
   }
 
   if (s === "BAJADA") {
-    return oppsAtNet ? (r <= 2 ? 3 : 0) : (r >= 3 ? 3 : 0);
+    return oppsAtNet ? (r <= 2 ? 3 : 0) : r >= 3 ? 3 : 0;
   }
 
   if (["DRIVE"].includes(s)) {
@@ -327,7 +322,6 @@ const evaluateMatchTurnForCoach = (params: {
   const tCol = (params.targetPos?.[0] || "C").toUpperCase();
   const tRow = parseInt(params.targetPos?.[1] || "3", 10);
 
-  // 1. Ausführung (Perfekt / Solide / Wackler / Fehler)
   const executionQuality: QualityLevel =
     params.result === "perfect"
       ? "perfect"
@@ -337,9 +331,7 @@ const evaluateMatchTurnForCoach = (params: {
       ? "wobble"
       : "error";
 
-  // 2. Schlagwahl (Passt der Schlag zur eigenen Feldposition?)
-  let shotChoiceQuality: QualityLevel =
-    params.result === "perfect" ? "perfect" : "good";
+  let shotChoiceQuality: QualityLevel = params.result === "perfect" ? "perfect" : "good";
 
   if (params.isRuleError) {
     shotChoiceQuality = "error";
@@ -355,9 +347,7 @@ const evaluateMatchTurnForCoach = (params: {
     shotChoiceQuality = "wobble";
   }
 
-  // 3. Platzierung / Zielzone
-  let placementQuality: QualityLevel =
-    params.result === "perfect" ? "perfect" : "good";
+  let placementQuality: QualityLevel = params.result === "perfect" ? "perfect" : "good";
 
   if (params.isRuleError) {
     placementQuality = "error";
@@ -406,7 +396,6 @@ const evaluateMatchTurnForCoach = (params: {
     }
   }
 
-  // 4. Stellungsspiel / Laufweg nach dem Schlag (Schläger + Partner)
   const hitterRunOk = evalRunTactics(s, params.hitterRun, params.oppsAtNet) > 0;
   const suppRunOk = params.isRookie
     ? true
@@ -448,6 +437,34 @@ const getContinueFee = (tourId: string, currentRound: number) => {
 export default function GameScreen() {
   const { lang, t } = useTranslation();
   const { entitlements } = useEntitlements();
+
+  // --- ZENTRALES TIMEOUT-MANAGEMENT (verhindert Ghost-Overlays & Phantom-Sounds) ---
+  const pendingTimeoutsRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+  const flashTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const scheduleTimeout = useCallback((fn: () => void, ms: number) => {
+    const id = setTimeout(() => {
+      pendingTimeoutsRef.current.delete(id);
+      fn();
+    }, ms);
+    pendingTimeoutsRef.current.add(id);
+    return id;
+  }, []);
+
+  const clearAllTimeouts = useCallback(() => {
+    pendingTimeoutsRef.current.forEach((id) => clearTimeout(id));
+    pendingTimeoutsRef.current.clear();
+    if (flashTimeoutRef.current) {
+      clearTimeout(flashTimeoutRef.current);
+      flashTimeoutRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearAllTimeouts();
+    };
+  }, [clearAllTimeouts]);
 
   // --- IPAD SPEZIAL-SKALIERUNG (Greift ausschließlich auf iPads) ---
   const [isIpadScreen, setIsIpadScreen] = useState<boolean>(() => detectIPadViewport());
@@ -531,6 +548,10 @@ export default function GameScreen() {
   };
 
   const [activeAiProfile, setActiveAiProfile] = useState<AiProfile>(AI_PROFILES[0]);
+  const activeAiProfileRef = useRef<AiProfile>(activeAiProfile);
+  useEffect(() => {
+    activeAiProfileRef.current = activeAiProfile;
+  }, [activeAiProfile]);
 
   const [userTeamName, setUserTeamName] = useState<string>("Dein Team");
   const [partnerName, setPartnerName] = useState<string>(() => resolvePartnerDisplayName());
@@ -542,15 +563,17 @@ export default function GameScreen() {
     userIdRef.current = userId;
   }, [userId]);
 
-  const [introTrigger, setIntroTrigger] = useState(0);
   const [playIntro, setPlayIntro] = useState<boolean>(false);
-
   const [isIntroPlaying, setIsIntroPlaying] = useState<boolean>(false);
   const [isVisible, setIsVisible] = useState(!document.hidden);
+  const isVisibleRef = useRef<boolean>(isVisible);
+  useEffect(() => {
+    isVisibleRef.current = isVisible;
+  }, [isVisible]);
 
   const [tacScore, setTacScore] = useState<number>(3000);
   const [lastScoreChange, setLastScoreChange] = useState<number>(0);
-  const [matchStats, setMatchStats] = useState<{ player: Stats; ai: Stats }>(initialStatsData);
+  const [matchStats, setMatchStats] = useState<MatchStatsState>(() => createInitialStats());
   const [shotHistory, setShotHistory] = useState<string[]>([]);
   const [aiShotHistory, setAiShotHistory] = useState<string[]>([]);
   const [serveNumber, setServeNumber] = useState<1 | 2>(1);
@@ -622,6 +645,11 @@ export default function GameScreen() {
       (activeTournamentRound - 1) * 100
     : tacScore;
 
+  const aiMaxStamina = Math.max(
+    1,
+    Math.floor(getAiMaxStamina(effectiveAiDifficulty) * activeAiProfile.staminaMult)
+  );
+
   const isProfi =
     activeTournamentId !== null ? activeTournamentDifficulty >= 4000 : tacScore >= 4000;
 
@@ -640,14 +668,14 @@ export default function GameScreen() {
 
     if (isProfiMatch) {
       setShowProfiBanner(true);
-      setTimeout(() => setShowProfiBanner(false), 4000);
+      scheduleTimeout(() => setShowProfiBanner(false), 4000);
     } else if (isRookieMatch) {
       setShowRookieBanner(true);
-      setTimeout(() => setShowRookieBanner(false), 4000);
+      scheduleTimeout(() => setShowRookieBanner(false), 4000);
     }
   };
 
-  const [showNameTags, setShowNameTags] = useState(() => {
+  const [showNameTags] = useState(() => {
     return localStorage.getItem("tacpadel_show_nametags") !== "false";
   });
 
@@ -867,8 +895,7 @@ export default function GameScreen() {
     commandsRef.current = commands;
   }, [commands]);
 
-  // 🟢 ROOKIE-HILFE: Stellt sicher, dass in der Planungsphase im Rookie-Modus
-  // immer provisorisch das Schlagziel "C3" gesetzt ist, damit man den Flugbogen sofort sieht
+  // 🟢 ROOKIE-HILFE: Provisorisches Schlagziel "C3" setzen, damit der Flugbogen sofort sichtbar ist
   useEffect(() => {
     if (isRookie && phase === "player_planning") {
       setCommands((prev) => {
@@ -907,7 +934,6 @@ export default function GameScreen() {
   }, []);
 
   const [flashMsg, setFlashMsg] = useState<{ text: string; color: string } | null>(null);
-  const flashTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
   const showFlash = (text: string, color: string = "text-white", duration: number = 2000) => {
     if (flashTimeoutRef.current) clearTimeout(flashTimeoutRef.current);
@@ -921,6 +947,7 @@ export default function GameScreen() {
   };
 
   const abortMatchAndPenalize = async () => {
+    clearAllTimeouts();
     const savedData = localStorage.getItem("tacpadel_savegame");
     if (!savedData) return;
 
@@ -1025,6 +1052,11 @@ export default function GameScreen() {
 
     const savedData = localStorage.getItem("tacpadel_savegame");
     if (savedData) {
+      clearAllTimeouts();
+      setFlashMsg(null);
+      setIsShotModalOpen(false);
+      setActiveGearBoostMsg(null);
+
       const parsed = JSON.parse(savedData);
 
       if (parsed.userId !== userIdRef.current) {
@@ -1048,7 +1080,10 @@ export default function GameScreen() {
       setActiveTournamentRound(loadedTourRound);
       setActiveTournamentDifficulty(loadedTourDiff);
 
-      if (parsed.activeAiProfile) setActiveAiProfile(parsed.activeAiProfile);
+      if (parsed.activeAiProfile) {
+        activeAiProfileRef.current = parsed.activeAiProfile;
+        setActiveAiProfile(parsed.activeAiProfile);
+      }
 
       setPlayerScore(parsed.playerScore);
       setAiScore(parsed.aiScore);
@@ -1057,8 +1092,8 @@ export default function GameScreen() {
 
       if (parsed.matchStats) {
         setMatchStats({
-          player: { ...initialStatsData.player, ...parsed.matchStats.player },
-          ai: { ...initialStatsData.ai, ...parsed.matchStats.ai },
+          player: { ...createEmptyStats(), ...parsed.matchStats.player },
+          ai: { ...createEmptyStats(), ...parsed.matchStats.ai },
         });
       }
 
@@ -1068,26 +1103,33 @@ export default function GameScreen() {
 
       if (staminaModeEnabled) {
         if (parsed.stamina) setStamina(parsed.stamina);
-        else
+        else {
+          const loadedProfile: AiProfile = parsed.activeAiProfile || activeAiProfileRef.current;
+          const aiScoreBase = loadedTourId
+            ? (loadedTourDiff > 0 ? loadedTourDiff : tacScore) + (loadedTourRound - 1) * 100
+            : tacScore;
+          const maxAi = Math.floor(getAiMaxStamina(aiScoreBase) * loadedProfile.staminaMult);
           setStamina({
             you: MAX_PLAYER_STAMINA,
             partner: MAX_PLAYER_STAMINA,
-            opp1: getAiMaxStamina(loadedTourDiff || parsed.tacScore || 3000),
-            opp2: getAiMaxStamina(loadedTourDiff || parsed.tacScore || 3000),
+            opp1: maxAi,
+            opp2: maxAi,
           });
+        }
       }
 
       const total = parsed.playerScore + parsed.aiScore;
-      const { serverId, isRightCourt } = getServerInfo(total);
+      const { serverId: loadedServerId, isRightCourt } = getServerInfo(total);
       let receiverId = "you";
-      if (serverId === "opp1" || serverId === "opp2") {
+      if (loadedServerId === "opp1" || loadedServerId === "opp2") {
         receiverId = isRightCourt ? "partner" : "you";
       }
 
-      const initialHitter = serverId === "you" || serverId === "partner" ? serverId : receiverId;
+      const initialHitter =
+        loadedServerId === "you" || loadedServerId === "partner" ? loadedServerId : receiverId;
       const isOurServe =
         parsed.courtState.ball.type === "PREPARE_SERVE" &&
-        (serverId === "you" || serverId === "partner");
+        (loadedServerId === "you" || loadedServerId === "partner");
       resetSelections(initialHitter as "you" | "partner", isOurServe);
 
       setGameOver(false);
@@ -1109,6 +1151,12 @@ export default function GameScreen() {
     difficulty: number = 0,
     isRematch: boolean = false
   ) => {
+    clearAllTimeouts();
+    setFlashMsg(null);
+    setIsShotModalOpen(false);
+    setShowResultOverlay(false);
+    setActiveGearBoostMsg(null);
+
     refreshLoadoutAndPartner();
     setIsTourOpen(false);
     setIsMenuOpen(false);
@@ -1124,17 +1172,19 @@ export default function GameScreen() {
     setActiveTournamentDifficulty(safeDifficulty);
 
     const selectedProfile = isRematch
-      ? activeAiProfile
+      ? activeAiProfileRef.current
       : AI_PROFILES[Math.floor(Math.random() * AI_PROFILES.length)];
+    activeAiProfileRef.current = selectedProfile;
     setActiveAiProfile(selectedProfile);
 
+    const freshStats = createInitialStats();
     setPlayerScore(0);
     setAiScore(0);
     matchSecondsRef.current = 0;
     setMatchSeconds(0);
     setGameOver(false);
     setShowGameOverUI(false);
-    setMatchStats(initialStatsData);
+    setMatchStats(freshStats);
     setAiShotHistory([]);
     setEarnedTP(0);
     setEarnedItemXp(0);
@@ -1165,7 +1215,7 @@ export default function GameScreen() {
           } else {
             setRetryUsed(false);
           }
-        } catch (err) {
+        } catch {
           setRetryUsed(false);
         }
       })();
@@ -1196,17 +1246,21 @@ export default function GameScreen() {
         localStorage.setItem("tacpadel_tour_stamina", JSON.stringify(savedTourStamina));
       }
 
-      setStamina({
+      const startAiStamina = Math.floor(
+        getAiMaxStamina(aiTargetScore) * selectedProfile.staminaMult
+      );
+      const nextStamina = {
         you: startYou,
         partner: startPartner,
-        opp1: Math.floor(getAiMaxStamina(aiTargetScore) * selectedProfile.staminaMult),
-        opp2: Math.floor(getAiMaxStamina(aiTargetScore) * selectedProfile.staminaMult),
-      });
+        opp1: startAiStamina,
+        opp2: startAiStamina,
+      };
+      staminaRef.current = nextStamina;
+      setStamina(nextStamina);
     }
 
-    resetForNextPoint(0, 0, 0, initialStatsData, true);
+    resetForNextPoint(0, 0, 0, freshStats, true, false, selectedProfile);
 
-    setIntroTrigger((prev) => prev + 1);
     setPlayIntro(true);
     setIsIntroPlaying(true);
 
@@ -1224,7 +1278,7 @@ export default function GameScreen() {
       showFlash(`🏆 ${roundName} ${t("game_round_started")}`, "text-orange-400", 3500);
     }
 
-    setTimeout(() => {
+    scheduleTimeout(() => {
       const styleText =
         selectedProfile.style === "aggressive"
           ? t("game_style_aggressive")
@@ -1240,6 +1294,12 @@ export default function GameScreen() {
   };
 
   const startNewGame = () => {
+    clearAllTimeouts();
+    setFlashMsg(null);
+    setIsShotModalOpen(false);
+    setShowResultOverlay(false);
+    setActiveGearBoostMsg(null);
+
     refreshLoadoutAndPartner();
     activeTournamentIdRef.current = null;
     activeTournamentRoundRef.current = 1;
@@ -1250,8 +1310,10 @@ export default function GameScreen() {
     setActiveTournamentDifficulty(0);
 
     const randomProfile = AI_PROFILES[Math.floor(Math.random() * AI_PROFILES.length)];
+    activeAiProfileRef.current = randomProfile;
     setActiveAiProfile(randomProfile);
 
+    const freshStats = createInitialStats();
     setPlayerScore(0);
     setAiScore(0);
     matchSecondsRef.current = 0;
@@ -1264,25 +1326,27 @@ export default function GameScreen() {
     rallyStepsRef.current = [];
     setRallySaved(false);
 
-    setMatchStats(initialStatsData);
+    setMatchStats(freshStats);
     setAiShotHistory([]);
 
     if (staminaModeEnabled) {
-      setStamina({
+      const startAiStamina = Math.floor(getAiMaxStamina(tacScore) * randomProfile.staminaMult);
+      const nextStamina = {
         you: MAX_PLAYER_STAMINA,
         partner: MAX_PLAYER_STAMINA,
-        opp1: Math.floor(getAiMaxStamina(tacScore) * randomProfile.staminaMult),
-        opp2: Math.floor(getAiMaxStamina(tacScore) * randomProfile.staminaMult),
-      });
+        opp1: startAiStamina,
+        opp2: startAiStamina,
+      };
+      staminaRef.current = nextStamina;
+      setStamina(nextStamina);
     }
 
-    resetForNextPoint(0, 0, 0, initialStatsData, true);
+    resetForNextPoint(0, 0, 0, freshStats, true, false, randomProfile);
 
-    setIntroTrigger((prev) => prev + 1);
     setPlayIntro(true);
     setIsIntroPlaying(true);
 
-    setTimeout(() => {
+    scheduleTimeout(() => {
       const styleText =
         randomProfile.style === "aggressive"
           ? t("game_style_aggressive")
@@ -1393,7 +1457,7 @@ export default function GameScreen() {
           playSfx("hit_hard");
         }
 
-        setTimeout(() => {
+        scheduleTimeout(() => {
           if (finalAiResult === "perfect") {
             playSfx("hit_smash");
             playSfx("crowd_gasp");
@@ -1443,9 +1507,8 @@ export default function GameScreen() {
           outcome: aiOutcome,
         });
 
-        // 280ms Schwung-Verzögerung (SHOT_IMPACT_DELAY_SEC) mit einrechnen
         const LAUNCH_DELAY_MS = 280;
-        let calcDuration = Math.round(physicsFlightMs * 2.00) + LAUNCH_DELAY_MS;
+        let calcDuration = Math.round(physicsFlightMs * 2.0) + LAUNCH_DELAY_MS;
 
         if (
           activeAiProfile.style === "aggressive" &&
@@ -1469,10 +1532,8 @@ export default function GameScreen() {
         ) {
           calcDuration = 2500;
         } else if (finalAiResult === "perfect") {
-          // Winner (z. B. Por 3) fliegt komplett durch, bevor das Overlay kommt
           calcDuration = Math.max(2300, Math.round(physicsFlightMs * 1.15) + LAUNCH_DELAY_MS);
         } else {
-          // Mindestens 5.4s und garantiert mindestens so lang wie die reale 3D-Flugbahn + Schwung
           calcDuration = Math.max(calcDuration, physicsFlightMs + LAUNCH_DELAY_MS + 1200, 5400);
         }
 
@@ -1483,7 +1544,7 @@ export default function GameScreen() {
           calcDuration = Math.round(calcDuration * agilityTimeBonus);
         }
 
-        // 🟢 ROOKIE-HILFE 3: +25% Reaktionszeit & automatische Vorauswahl des passenden Verteidigers (< 2000 TacScore)
+        // 🟢 ROOKIE-HILFE 3: +25% Reaktionszeit & automatische Vorauswahl des passenden Verteidigers
         if (isRookie && finalAiResult !== "perfect" && !finalAiResult?.startsWith("error")) {
           calcDuration = Math.round(calcDuration * 1.25);
 
@@ -1530,7 +1591,6 @@ export default function GameScreen() {
 
         showFlash(finalAiTitle, fColor, calcDuration + 800);
 
-        // Nächste KI-Positionen vorab berechnen (für State & Playbook-Rally-Rekorder)
         let nextOpp1 = courtState.opp1;
         let nextOpp2 = courtState.opp2;
 
@@ -1664,7 +1724,7 @@ export default function GameScreen() {
           setTurnMessage(finalAiMessage);
 
           setPhase("player_animating");
-          setTimeout(() => {
+          scheduleTimeout(() => {
             setShowResultOverlay(true);
           }, calcDuration + 400);
           return;
@@ -1699,6 +1759,7 @@ export default function GameScreen() {
     activeAiProfile,
     partnerName,
     isRookie,
+    scheduleTimeout,
   ]);
 
   const interceptResolvedRef = useRef<boolean>(false);
@@ -1713,7 +1774,7 @@ export default function GameScreen() {
       (turnResultRef.current && turnResultRef.current.startsWith("error"))
     ) {
       setPhase("player_animating");
-      setTimeout(() => setShowResultOverlay(true), 1200);
+      scheduleTimeout(() => setShowResultOverlay(true), 1200);
       return;
     }
 
@@ -1771,7 +1832,6 @@ export default function GameScreen() {
       lastReplayStep.partnerAfter = interceptPartnerRun;
     }
 
-    // Scheiben-Sperre: Sobald der Ball die Scheibe berührt hat, zählen ausschließlich die after_glass-Zonen
     let isYouInZone = false;
     let isPartnerInZone = false;
 
@@ -1817,7 +1877,10 @@ export default function GameScreen() {
 
     if (status === "ok") {
       let bestHitter = hitterId;
-      if (interceptOverride && (interceptOverride.catcherId === "you" ? isYouInZone : isPartnerInZone)) {
+      if (
+        interceptOverride &&
+        (interceptOverride.catcherId === "you" ? isYouInZone : isPartnerInZone)
+      ) {
         bestHitter = interceptOverride.catcherId;
       } else if (isYouInZone && !isPartnerInZone) {
         bestHitter = "you";
@@ -1848,7 +1911,6 @@ export default function GameScreen() {
         }
       }
 
-      // Saubere Differenzierung sichern: Ball VOR oder NACH der Scheibe genommen
       const caughtAfterGlass = interceptOverride
         ? interceptOverride.isAfterGlass
         : hasGlassLockRef.current;
@@ -1949,7 +2011,6 @@ export default function GameScreen() {
         },
       }));
 
-      // 🎯 Coach-Tracking: Ball im Timer nicht erlaufen (Stellungs- / Reaktionsfehler)
       recordMatchDefenseError({
         userId: userIdRef.current,
         incomingShot: courtStateRef.current.ball.type,
@@ -1967,7 +2028,7 @@ export default function GameScreen() {
       }));
 
       setPhase("player_animating");
-      setTimeout(() => {
+      scheduleTimeout(() => {
         setShowResultOverlay(true);
       }, 1500);
     }
@@ -1991,16 +2052,24 @@ export default function GameScreen() {
     []
   );
 
+  // Fairer Timer: pausiert automatisch, wenn die App im Hintergrund ist
   useEffect(() => {
     if (phase !== "timer_running") return;
     interceptResolvedRef.current = false;
-    const startTime = Date.now();
+    let elapsedMs = 0;
+    let lastTick = performance.now();
     let frameId: number;
 
-    const tick = () => {
+    const tick = (now: number) => {
       if (interceptResolvedRef.current) return;
-      const elapsed = Date.now() - startTime;
-      const remaining = Math.max(0, timerDuration - elapsed);
+      const delta = now - lastTick;
+      lastTick = now;
+
+      if (isVisibleRef.current) {
+        elapsedMs += Math.min(delta, 120);
+      }
+
+      const remaining = Math.max(0, timerDuration - elapsedMs);
 
       if (progressBarRef.current) {
         const percentage = (remaining / timerDuration) * 100;
@@ -2156,7 +2225,7 @@ export default function GameScreen() {
         triggerPointWinHaptic();
       }
 
-      setTimeout(() => {
+      scheduleTimeout(() => {
         if (result === "perfect") {
           playSfx("hit_smash");
           playSfx("crowd_cheer");
@@ -2234,7 +2303,6 @@ export default function GameScreen() {
       ball: { ...prev.ball, type: chosenShot, zone: hitFromPos },
     }));
 
-    // Wer den Ball sauber NACH der Scheibe genommen hat, spielt keinen gedrückten Halbvolley vor dem Glas
     const tookAfterGlass = Boolean(lastInterceptContextRef.current?.isAfterGlass);
     const isDugOut = Boolean(
       !tookAfterGlass &&
@@ -2464,10 +2532,7 @@ export default function GameScreen() {
       opp2After: courtState.opp2,
     });
 
-    setShotHistory((prev) => {
-      const newHistory = [chosenShot, ...prev];
-      return newHistory.slice(0, 2);
-    });
+    setShotHistory((prev) => [chosenShot, ...prev].slice(0, 2));
 
     setMatchStats((prev) => {
       const pStats = { ...prev.player };
@@ -2479,7 +2544,7 @@ export default function GameScreen() {
       return { ...prev, player: pStats };
     });
 
-    // 🎯 Coach-Tracking: Schlagwahl, Ziel, Ausführung (inkl. Wackler) & Laufweg sichern
+    // 🎯 Coach-Tracking
     const coachOppsAtNet =
       parseInt(courtState.opp1[1] || "1", 10) >= 3 ||
       parseInt(courtState.opp2[1] || "1", 10) >= 3;
@@ -2538,12 +2603,12 @@ export default function GameScreen() {
     else if (currentTurnResult === "perfect") fColor = "text-cyan-400";
 
     showFlash(tTitle, fColor, 2500);
-    setTimeout(() => {
+    scheduleTimeout(() => {
       setShowResultOverlay(true);
     }, pFlightTime + 300);
   };
 
-  // --- AKTUELLEN BALLWECHSEL INS PLAYBOOK SPEICHERN (Zentral über src/lib/playbook.ts) ---
+  // --- AKTUELLEN BALLWECHSEL INS PLAYBOOK SPEICHERN ---
   const handleSaveRallyToPlaybook = () => {
     if (!entitlements.canSaveMatchRally || rallySaved) return;
     const rawFrames = rallyKeyframesRef.current;
@@ -2577,7 +2642,6 @@ export default function GameScreen() {
       parseInt(courtState.opp1[1] || "1", 10) >= 3 ||
       parseInt(courtState.opp2[1] || "1", 10) >= 3;
 
-    // Bei einem direkten 1-Zug-Punktverlust sofort als regelbasierten Coach-Drill markieren (falls erlaubt)
     const autoMarkAsDrill =
       !playerWonPoint &&
       clonedFrames.length === 1 &&
@@ -2587,7 +2651,6 @@ export default function GameScreen() {
       "game_pb_drill_prompt_suffix"
     )}`;
 
-    // 3D-Replay-Context: komplette Vorlauf-Animation + exakter Entscheidungsmoment für den letzten Zug
     const recordedSteps = rallyStepsRef.current.map((s) => ({ ...s }));
     const lastRecordedStep = recordedSteps[recordedSteps.length - 1];
 
@@ -2597,7 +2660,6 @@ export default function GameScreen() {
       lastRecordedStep &&
       (lastRecordedStep.actor === "you" || lastRecordedStep.actor === "partner")
     ) {
-      // Punkt endete mit eigenem Schlag -> alle Schläge davor abspielen, dann genau diesen letzten Zug lösen lassen
       const introSteps = recordedSteps.slice(0, -1);
       const prevStep = introSteps[introSteps.length - 1];
       const isPartnerActor = lastRecordedStep.actor === "partner";
@@ -2633,7 +2695,6 @@ export default function GameScreen() {
         },
       };
     } else if (lastRecordedStep) {
-      // Punkt endete mit KI-Schlag -> gesamten Ballwechsel inkl. KI-Schlag abspielen, dann Antwort darauf lösen lassen
       const distYou = getZoneDist(lastRecordedStep.youAfter, lastRecordedStep.toZone);
       const distPartner = getZoneDist(lastRecordedStep.partnerAfter, lastRecordedStep.toZone);
       const swapPartnerAsYou = distPartner < distYou;
@@ -2728,7 +2789,12 @@ export default function GameScreen() {
       turnMessage.includes("Time-Out") || turnMessage.includes("Tiempo agotado");
     const wasAiTurn = !commands[hitterId].shot && !isTimeout;
 
-    const newStats = { ...matchStats };
+    // Tiefe Kopie verhindert direkte State-Mutation (kein Doppelzählen bei StrictMode / Schnellklick)
+    const newStats: MatchStatsState = {
+      player: { ...matchStats.player },
+      ai: { ...matchStats.ai },
+    };
+
     const lastShotHit =
       wasAiTurn || isTimeout ? courtState.ball.type : commands[hitterId].shot;
     const isAce = lastShotHit === "AUFSCHLAG";
@@ -2810,11 +2876,11 @@ export default function GameScreen() {
     ) {
       setMatchSeconds(matchSecondsRef.current);
       setGameOver(true);
+      setPlayIntro(false);
+      setIsIntroPlaying(false);
       setPhase("player_planning");
 
-      // =========================================================================
-      // ⚡ RPG ITEM-XP VERGABE: Gewonnene Punkte = XP für ausgerüstete Items!
-      // =========================================================================
+      // ⚡ RPG ITEM-XP VERGABE
       const xpResult = addMatchXpToEquippedLoadout(newPlayerScore);
       setEarnedItemXp(xpResult.xpGained);
       setActiveLoadout(calculateLoadoutStats());
@@ -2822,13 +2888,12 @@ export default function GameScreen() {
         showFlash(`⚡ +${xpResult.xpGained} XP – ${t("rpg_ready_upgrade")}`, "text-amber-400", 3500);
       }
 
-      setTimeout(() => {
+      scheduleTimeout(() => {
         setShowGameOverUI(true);
       }, 4000);
 
-      // Bewertungs-Moment nach einem gewonnenen Match
       if (newPlayerScore > newAiScore && shouldShowRatingPrompt()) {
-        setTimeout(() => {
+        scheduleTimeout(() => {
           setShowRatingModal(true);
         }, 5200);
       }
@@ -2899,7 +2964,6 @@ export default function GameScreen() {
               localStorage.setItem("tacpadel_tac_points", updatedTp.toString());
               setCurrentTacPoints(updatedTp);
 
-              // Zuerst user_stats direkt sichern (vor auth.updateUser)
               const { error: upsertStatsErr } = await supabase
                 .from("user_stats")
                 .upsert(
@@ -2999,7 +3063,6 @@ export default function GameScreen() {
               });
               if (histErr) console.error("match_history insert error:", histErr);
 
-              // Item-XP erst nach den kritischen DB-Writes sichern
               supabase.auth
                 .updateUser({ data: { item_progress: xpResult.progressMap } })
                 .catch(() => {});
@@ -3072,7 +3135,6 @@ export default function GameScreen() {
     defaultHitter: "you" | "partner" = "you",
     isServeTurn: boolean = false
   ) => {
-    // 🟢 Im Rookie-Modus (< 2000 TacScore) ist "C3" standardmäßig als Ziel gesetzt
     const defaultTarget = isRookie ? "C3" : null;
     setCommands({
       you: {
@@ -3101,14 +3163,14 @@ export default function GameScreen() {
   };
 
   const resetForNextPoint = (
-    total: number,
+    _total: number,
     newPScore?: number,
     newAScore?: number,
-    newStats?: any,
+    newStats?: MatchStatsState,
     suppressFlash: boolean = false,
-    isSecondServe: boolean = false
+    isSecondServe: boolean = false,
+    aiProfileOverride?: AiProfile
   ) => {
-    // Frischer Rally-Speicher für den neuen Punkt / 2. Aufschlag
     rallyKeyframesRef.current = [];
     rallyStepsRef.current = [];
     setRallySaved(false);
@@ -3117,8 +3179,9 @@ export default function GameScreen() {
     const aScore = newAScore ?? aiScore;
     const stats = newStats ?? matchStats;
     const totalPointsForServe = pScore + aScore;
+    const profileToUse = aiProfileOverride || activeAiProfileRef.current;
 
-    const { serverId, isRightCourt } = getServerInfo(totalPointsForServe);
+    const { serverId: nextServerId, isRightCourt } = getServerInfo(totalPointsForServe);
     const currentPartnerDisplay = resolvePartnerDisplayName();
     setPartnerName(currentPartnerDisplay);
 
@@ -3131,7 +3194,7 @@ export default function GameScreen() {
     let nextPhase: GamePhase = "player_planning";
     let receiverId = "you";
 
-    if (serverId === "you") {
+    if (nextServerId === "you") {
       if (isRightCourt) {
         pYou = "D1";
         pPartner = "D4";
@@ -3156,7 +3219,7 @@ export default function GameScreen() {
           isSecondServe ? "text-amber-400" : "text-purple-400",
           3000
         );
-    } else if (serverId === "partner") {
+    } else if (nextServerId === "partner") {
       if (isRightCourt) {
         pPartner = "D1";
         pYou = "B4";
@@ -3181,7 +3244,7 @@ export default function GameScreen() {
           isSecondServe ? "text-amber-400" : "text-cyan-400",
           3000
         );
-    } else if (serverId === "opp1") {
+    } else if (nextServerId === "opp1") {
       if (isRightCourt) {
         pOpp1 = "B1";
         pOpp2 = "D4";
@@ -3205,7 +3268,7 @@ export default function GameScreen() {
           isSecondServe ? "text-amber-400" : "text-red-400",
           3000
         );
-    } else if (serverId === "opp2") {
+    } else if (nextServerId === "opp2") {
       if (isRightCourt) {
         pOpp2 = "B1";
         pOpp1 = "B4";
@@ -3231,8 +3294,9 @@ export default function GameScreen() {
         );
     }
 
-    const initialHitter = serverId === "you" || serverId === "partner" ? serverId : receiverId;
-    const isOurServe = serverId === "you" || serverId === "partner";
+    const initialHitter =
+      nextServerId === "you" || nextServerId === "partner" ? nextServerId : receiverId;
+    const isOurServe = nextServerId === "you" || nextServerId === "partner";
 
     resetSelections(initialHitter as "you" | "partner", isOurServe);
     setActiveScenario(null);
@@ -3267,6 +3331,9 @@ export default function GameScreen() {
         const playerRegenPerPoint = Number(
           (1 / currentLoadout.matchModifiers.staminaDrainMultiplier).toFixed(1)
         );
+        const maxOppStamina = Math.floor(
+          getAiMaxStamina(aiTargetScore) * profileToUse.staminaMult
+        );
         newStamina = {
           you: Math.min(
             MAX_PLAYER_STAMINA,
@@ -3276,14 +3343,8 @@ export default function GameScreen() {
             MAX_PLAYER_STAMINA,
             Number((staminaRef.current.partner + playerRegenPerPoint).toFixed(1))
           ),
-          opp1: Math.min(
-            Math.floor(getAiMaxStamina(aiTargetScore) * activeAiProfile.staminaMult),
-            staminaRef.current.opp1 + 1
-          ),
-          opp2: Math.min(
-            Math.floor(getAiMaxStamina(aiTargetScore) * activeAiProfile.staminaMult),
-            staminaRef.current.opp2 + 1
-          ),
+          opp1: Math.min(maxOppStamina, staminaRef.current.opp1 + 1),
+          opp2: Math.min(maxOppStamina, staminaRef.current.opp2 + 1),
         };
         setStamina(newStamina);
       }
@@ -3313,7 +3374,7 @@ export default function GameScreen() {
         tournamentId: curTourId,
         tournamentRound: curTourRound,
         tournamentDifficulty: curTourDiff,
-        activeAiProfile,
+        activeAiProfile: profileToUse,
         matchSeconds: matchSecondsRef.current,
         lockedLoadout: matchLockedLoadout,
       };
@@ -3327,7 +3388,6 @@ export default function GameScreen() {
   const isHitterReady = Boolean(
     commands[hitterId].run && commands[hitterId].shot && commands[hitterId].target
   );
-  // Unter 2000 TacScore (isRookie) wird der Partner automatisch mitgezogen
   const isSupporterReady = Boolean(commands[suppId].run) || isRookie;
 
   const needsSupporterConfirm =
@@ -3356,7 +3416,6 @@ export default function GameScreen() {
     else if (canSubmit) handleSubmit();
   };
 
-  // Prüft, ob der aktuelle Punkt beendet ist und ins Playbook exportiert werden kann
   const overlayIsTimeout =
     turnMessage.includes("Time-Out") || turnMessage.includes("Tiempo agotado");
   const overlayWasAiTurn = !commands[hitterId].shot && !overlayIsTimeout;
@@ -3410,7 +3469,6 @@ export default function GameScreen() {
   const currentArenaModel = currentTour?.arenaModel || "/TacPadel.glb";
   const focusShotType = getFocusShotType(activeLoadout.shot.id);
 
-  // Geführte Schlag-Optionen für Rookies (< 2000 TacScore) vs. alle Schläge ab 2000 TacScore
   const hitterCurrentZone = hitterId === "you" ? courtState.you : courtState.partner;
   const rookieShotGuide = getRookieShotOptions(
     hitterCurrentZone,
@@ -3421,34 +3479,58 @@ export default function GameScreen() {
   );
   const displayedShots = isRookie ? rookieShotGuide.shots : SHOT_TYPES;
 
-  let savedMatchSubtext = "";
-  let hasValidSave = false;
-  const savedGameStr = userId ? localStorage.getItem("tacpadel_savegame") : null;
-  if (savedGameStr && userId) {
+  // Savegame nur parsen, wenn das Hauptmenü offen ist
+  const { hasValidSave, savedMatchSubtext } = useMemo(() => {
+    if (!isMenuOpen || !userId) {
+      return { hasValidSave: false, savedMatchSubtext: "" };
+    }
+    const savedGameStr = localStorage.getItem("tacpadel_savegame");
+    if (!savedGameStr) {
+      return { hasValidSave: false, savedMatchSubtext: "" };
+    }
     try {
       const parsed = JSON.parse(savedGameStr);
-      if (parsed.userId === userId) {
-        hasValidSave = true;
-        if (parsed.tournamentId) {
-          const tour = ALL_TOURNAMENTS.find((tr) => tr.id === parsed.tournamentId);
-          const rName =
-            parsed.tournamentRound === 3
-              ? t("game_round_f")
-              : parsed.tournamentRound === 2
-              ? t("game_round_sf")
-              : t("game_round_qf");
-          savedMatchSubtext = `🏆 ${tour?.name || t("game_tournament_word")} (${rName})`;
-        } else {
-          savedMatchSubtext = `🎾 ${t("game_single_vs")} ${parsed.activeAiProfile?.teamName || "AI"}`;
-        }
-        savedMatchSubtext += ` | Score: ${parsed.playerScore}:${parsed.aiScore}`;
-      } else {
+      if (parsed.userId !== userId) {
         localStorage.removeItem("tacpadel_savegame");
+        return { hasValidSave: false, savedMatchSubtext: "" };
       }
-    } catch (e) {
+
+      let subtext = "";
+      if (parsed.tournamentId) {
+        const tour = ALL_TOURNAMENTS.find((tr) => tr.id === parsed.tournamentId);
+        const rName =
+          parsed.tournamentRound === 3
+            ? t("game_round_f")
+            : parsed.tournamentRound === 2
+            ? t("game_round_sf")
+            : t("game_round_qf");
+        subtext = `🏆 ${tour?.name || t("game_tournament_word")} (${rName})`;
+      } else {
+        subtext = `🎾 ${t("game_single_vs")} ${parsed.activeAiProfile?.teamName || "AI"}`;
+      }
+      subtext += ` | Score: ${parsed.playerScore}:${parsed.aiScore}`;
+
+      return { hasValidSave: true, savedMatchSubtext: subtext };
+    } catch {
       localStorage.removeItem("tacpadel_savegame");
+      return { hasValidSave: false, savedMatchSubtext: "" };
     }
-  }
+  }, [isMenuOpen, userId, gameOver, lang, t]);
+
+  // Ausdauer-Prozentwerte sauber begrenzt (0–100 %)
+  const opp1Pct = Math.max(0, Math.min(100, (stamina.opp1 / aiMaxStamina) * 100));
+  const opp2Pct = Math.max(0, Math.min(100, (stamina.opp2 / aiMaxStamina) * 100));
+  const youPct = Math.max(0, Math.min(100, (stamina.you / MAX_PLAYER_STAMINA) * 100));
+  const partnerPct = Math.max(0, Math.min(100, (stamina.partner / MAX_PLAYER_STAMINA) * 100));
+
+  const isOpp1Low = stamina.opp1 <= aiMaxStamina * 0.3;
+  const isOpp2Low = stamina.opp2 <= aiMaxStamina * 0.3;
+  const isYouLow = stamina.you <= MAX_PLAYER_STAMINA * 0.3;
+  const isPartnerLow = stamina.partner <= MAX_PLAYER_STAMINA * 0.3;
+
+  const canSwitchPlayer = phase === "player_planning" || isTimerPhase;
+  const isYouSelected = canSwitchPlayer && activeChar === "you";
+  const isPartnerSelected = canSwitchPlayer && activeChar === "partner";
 
   if (showTutorial) {
     return <GameTutorial onComplete={handleTutorialComplete} />;
@@ -3705,7 +3787,7 @@ export default function GameScreen() {
         )}
       </AnimatePresence>
 
-      {/* ROOKIE BANNER (Erscheint einmalig zu Matchbeginn wie das Profi-Banner) */}
+      {/* ROOKIE BANNER */}
       <AnimatePresence>
         {showRookieBanner && (
           <motion.div
@@ -3868,6 +3950,7 @@ export default function GameScreen() {
           })()}
       </AnimatePresence>
 
+      {/* GAME OVER OVERLAY */}
       <AnimatePresence>
         {showGameOverUI && (
           <motion.div
@@ -4147,9 +4230,12 @@ export default function GameScreen() {
                 {activeTournamentId ? (
                   <button
                     onClick={() => {
+                      clearAllTimeouts();
                       const tourIdToClean = activeTournamentId;
                       setIsTourOpen(true);
                       setShowGameOverUI(false);
+                      setPlayIntro(false);
+                      setIsIntroPlaying(false);
                       activeTournamentIdRef.current = null;
                       setActiveTournamentId(null);
 
@@ -4202,7 +4288,10 @@ export default function GameScreen() {
                     )}
                     <button
                       onClick={() => {
+                        clearAllTimeouts();
                         setShowGameOverUI(false);
+                        setPlayIntro(false);
+                        setIsIntroPlaying(false);
                         setIsMenuOpen(true);
                       }}
                       className="w-full sm:w-auto px-8 sm:px-10 py-4 sm:py-5 bg-slate-800 hover:bg-slate-700 text-white font-black tracking-widest uppercase rounded-xl border border-slate-700 shadow-lg hover:scale-105 active:scale-95 transition-all shrink-0"
@@ -4225,240 +4314,213 @@ export default function GameScreen() {
       >
         {/* --- AUSDAUER & SPIELERWECHSEL HUD OVERLAY --- */}
         <AnimatePresence>
-          {!isMenuOpen && !isIntroPlaying && !gameOver && (() => {
-            const canSwitchPlayer = phase === "player_planning" || isTimerPhase;
-            const isYouSelected = canSwitchPlayer && activeChar === "you";
-            const isPartnerSelected = canSwitchPlayer && activeChar === "partner";
-
-            return (
-              <motion.div
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                className="absolute inset-0 z-30 pointer-events-none"
-              >
-                {staminaModeEnabled && (
-                  <>
-                    <div className="absolute top-4 left-4 flex flex-col gap-1 w-24 sm:w-32 opacity-80">
-                      <div className="flex justify-between items-end">
-                        <span className="text-[9px] font-black text-red-400 uppercase tracking-widest drop-shadow-[0_0_5px_rgba(248,113,113,0.8)]">
-                          {activeAiProfile.p1}
-                        </span>
-                        {stamina.opp1 <=
-                          getAiMaxStamina(tacScore) * activeAiProfile.staminaMult * 0.3 && (
-                          <span className="text-[8px] text-red-500 font-black animate-pulse drop-shadow-[0_0_5px_rgba(239,68,68,0.8)]">
-                            ⚠️ LOW
-                          </span>
-                        )}
-                      </div>
-                      <div
-                        className={`h-1.5 w-full bg-slate-900/80 rounded-full border overflow-hidden shadow-[0_0_10px_rgba(0,0,0,0.5)] ${
-                          stamina.opp1 <=
-                          getAiMaxStamina(tacScore) * activeAiProfile.staminaMult * 0.3
-                            ? "border-red-500/80"
-                            : "border-slate-700"
-                        }`}
-                      >
-                        <div
-                          className={`h-full transition-[width] duration-500 ease-out ${
-                            stamina.opp1 <=
-                            getAiMaxStamina(tacScore) * activeAiProfile.staminaMult * 0.3
-                              ? "bg-red-500 shadow-[0_0_10px_rgba(239,68,68,0.8)]"
-                              : "bg-gradient-to-r from-red-600 to-red-400"
-                          }`}
-                          style={{
-                            width: `${
-                              (stamina.opp1 /
-                                (getAiMaxStamina(tacScore) * activeAiProfile.staminaMult)) *
-                              100
-                            }%`,
-                          }}
-                        />
-                      </div>
-                    </div>
-
-                    <div className="absolute top-4 right-4 flex flex-col gap-1 w-24 sm:w-32 opacity-80 items-end">
-                      <div className="flex justify-between items-end w-full flex-row-reverse">
-                        <span className="text-[9px] font-black text-red-400 uppercase tracking-widest drop-shadow-[0_0_5px_rgba(248,113,113,0.8)]">
-                          {activeAiProfile.p2}
-                        </span>
-                        {stamina.opp2 <=
-                          getAiMaxStamina(tacScore) * activeAiProfile.staminaMult * 0.3 && (
-                          <span className="text-[8px] text-red-500 font-black animate-pulse drop-shadow-[0_0_5px_rgba(239,68,68,0.8)]">
-                            ⚠️ LOW
-                          </span>
-                        )}
-                      </div>
-                      <div
-                        className={`h-1.5 w-full bg-slate-900/80 rounded-full border overflow-hidden shadow-[0_0_10px_rgba(0,0,0,0.5)] ${
-                          stamina.opp2 <=
-                          getAiMaxStamina(tacScore) * activeAiProfile.staminaMult * 0.3
-                            ? "border-red-500/80"
-                            : "border-slate-700"
-                        }`}
-                      >
-                        <div
-                          className={`h-full transition-[width] duration-500 ease-out ml-auto ${
-                            stamina.opp2 <=
-                            getAiMaxStamina(tacScore) * activeAiProfile.staminaMult * 0.3
-                              ? "bg-red-500 shadow-[0_0_10px_rgba(239,68,68,0.8)]"
-                              : "bg-gradient-to-l from-red-600 to-red-400"
-                          }`}
-                          style={{
-                            width: `${
-                              (stamina.opp2 /
-                                (getAiMaxStamina(tacScore) * activeAiProfile.staminaMult)) *
-                              100
-                            }%`,
-                          }}
-                        />
-                      </div>
-                    </div>
-                  </>
-                )}
-
-                {/* KLICKBARE SPIELER-KARTE LINKS (DU) */}
-                <button
-                  type="button"
-                  disabled={!canSwitchPlayer}
-                  onClick={() => canSwitchPlayer && setActiveChar("you")}
-                  className={`absolute bottom-3 left-3 flex flex-col gap-1.5 w-32 sm:w-40 px-2.5 py-2 rounded-xl border backdrop-blur-md transition-all text-left ${
-                    canSwitchPlayer
-                      ? "pointer-events-auto cursor-pointer active:scale-95"
-                      : "pointer-events-none"
-                  } ${
-                    isYouSelected
-                      ? isTimerPhase
-                        ? "bg-purple-950/85 border-purple-400 shadow-[0_0_18px_rgba(168,85,247,0.55)] scale-[1.03]"
-                        : "bg-purple-950/75 border-purple-400/90 shadow-[0_0_14px_rgba(168,85,247,0.35)]"
-                      : canSwitchPlayer
-                      ? "bg-[#050b18]/80 border-slate-700/90 hover:border-purple-400/70 opacity-85 hover:opacity-100"
-                      : "bg-[#050b18]/60 border-slate-800/70 opacity-75"
-                  }`}
-                >
-                  <div className="flex justify-between items-center gap-1 w-full">
-                    <span
-                      className={`text-[10px] font-black uppercase tracking-widest truncate ${
-                        isYouSelected
-                          ? "text-purple-200 drop-shadow-[0_0_8px_rgba(168,85,247,0.85)]"
-                          : "text-purple-400/90"
-                      }`}
-                    >
-                      {playerName}
-                    </span>
-
-                    {staminaModeEnabled && stamina.you <= MAX_PLAYER_STAMINA * 0.3 ? (
-                      <span className="text-[9px] text-red-400 font-black animate-pulse shrink-0">
-                        ⚠️ LOW
+          {!isMenuOpen && !isIntroPlaying && !gameOver && (
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              className="absolute inset-0 z-30 pointer-events-none"
+            >
+              {staminaModeEnabled && (
+                <>
+                  <div className="absolute top-4 left-4 flex flex-col gap-1 w-24 sm:w-32 opacity-80">
+                    <div className="flex justify-between items-end">
+                      <span className="text-[9px] font-black text-red-400 uppercase tracking-widest drop-shadow-[0_0_5px_rgba(248,113,113,0.8)]">
+                        {activeAiProfile.p1}
                       </span>
-                    ) : canSwitchPlayer && commands.you.run ? (
-                      <span className="text-[8px] font-black px-1.5 py-0.5 rounded bg-purple-500/25 border border-purple-400/50 text-purple-200 shrink-0">
-                        → {commands.you.run}
-                      </span>
-                    ) : isYouSelected ? (
-                      <span className="w-2 h-2 rounded-full bg-purple-400 shadow-[0_0_8px_rgba(168,85,247,1)] shrink-0" />
-                    ) : canSwitchPlayer ? (
-                      <span className="text-[9px] font-black text-slate-400 shrink-0">⇄</span>
-                    ) : null}
-                  </div>
-
-                  {staminaModeEnabled && (
+                      {isOpp1Low && (
+                        <span className="text-[8px] text-red-500 font-black animate-pulse drop-shadow-[0_0_5px_rgba(239,68,68,0.8)]">
+                          ⚠️ LOW
+                        </span>
+                      )}
+                    </div>
                     <div
-                      className={`h-2 w-full bg-slate-900/90 rounded-full border overflow-hidden shadow-[0_0_10px_rgba(0,0,0,0.8)] ${
-                        stamina.you <= MAX_PLAYER_STAMINA * 0.3
-                          ? "border-red-500/80"
-                          : isYouSelected
-                          ? "border-purple-400/60"
-                          : "border-slate-700"
+                      className={`h-1.5 w-full bg-slate-900/80 rounded-full border overflow-hidden shadow-[0_0_10px_rgba(0,0,0,0.5)] ${
+                        isOpp1Low ? "border-red-500/80" : "border-slate-700"
                       }`}
                     >
                       <div
                         className={`h-full transition-[width] duration-500 ease-out ${
-                          stamina.you <= MAX_PLAYER_STAMINA * 0.3
-                            ? "bg-red-500 shadow-[0_0_15px_rgba(239,68,68,1)] animate-pulse"
-                            : "bg-gradient-to-r from-purple-600 to-purple-400 shadow-[0_0_10px_rgba(168,85,247,0.5)]"
+                          isOpp1Low
+                            ? "bg-red-500 shadow-[0_0_10px_rgba(239,68,68,0.8)]"
+                            : "bg-gradient-to-r from-red-600 to-red-400"
                         }`}
-                        style={{ width: `${(stamina.you / MAX_PLAYER_STAMINA) * 100}%` }}
+                        style={{ width: `${opp1Pct}%` }}
                       />
                     </div>
-                  )}
-                </button>
-
-                {/* KLICKBARE SPIELER-KARTE RECHTS (PARTNER) */}
-                <button
-                  type="button"
-                  disabled={!canSwitchPlayer}
-                  onClick={() => canSwitchPlayer && setActiveChar("partner")}
-                  className={`absolute bottom-3 right-3 flex flex-col gap-1.5 w-32 sm:w-40 px-2.5 py-2 rounded-xl border backdrop-blur-md transition-all text-right items-end ${
-                    canSwitchPlayer
-                      ? "pointer-events-auto cursor-pointer active:scale-95"
-                      : "pointer-events-none"
-                  } ${
-                    isPartnerSelected
-                      ? isTimerPhase
-                        ? "bg-cyan-950/85 border-cyan-400 shadow-[0_0_18px_rgba(6,182,212,0.55)] scale-[1.03]"
-                        : "bg-cyan-950/75 border-cyan-400/90 shadow-[0_0_14px_rgba(6,182,212,0.35)]"
-                      : canSwitchPlayer
-                      ? "bg-[#050b18]/80 border-slate-700/90 hover:border-cyan-400/70 opacity-85 hover:opacity-100"
-                      : "bg-[#050b18]/60 border-slate-800/70 opacity-75"
-                  }`}
-                >
-                  <div className="flex justify-between items-center gap-1 w-full flex-row-reverse">
-                    <span
-                      className={`text-[10px] font-black uppercase tracking-widest truncate ${
-                        isPartnerSelected
-                          ? "text-cyan-200 drop-shadow-[0_0_8px_rgba(6,182,212,0.85)]"
-                          : "text-cyan-400/90"
-                      }`}
-                    >
-                      {partnerName}
-                    </span>
-
-                    {staminaModeEnabled && stamina.partner <= MAX_PLAYER_STAMINA * 0.3 ? (
-                      <span className="text-[9px] text-red-400 font-black animate-pulse shrink-0">
-                        ⚠️ LOW
-                      </span>
-                    ) : canSwitchPlayer && commands.partner.run ? (
-                      <span className="text-[8px] font-black px-1.5 py-0.5 rounded bg-cyan-500/25 border border-cyan-400/50 text-cyan-200 shrink-0">
-                        → {commands.partner.run}
-                      </span>
-                    ) : isPartnerSelected ? (
-                      <span className="w-2 h-2 rounded-full bg-cyan-400 shadow-[0_0_8px_rgba(6,182,212,1)] shrink-0" />
-                    ) : canSwitchPlayer ? (
-                      <span className="text-[9px] font-black text-slate-400 shrink-0">⇄</span>
-                    ) : null}
                   </div>
 
-                  {staminaModeEnabled && (
+                  <div className="absolute top-4 right-4 flex flex-col gap-1 w-24 sm:w-32 opacity-80 items-end">
+                    <div className="flex justify-between items-end w-full flex-row-reverse">
+                      <span className="text-[9px] font-black text-red-400 uppercase tracking-widest drop-shadow-[0_0_5px_rgba(248,113,113,0.8)]">
+                        {activeAiProfile.p2}
+                      </span>
+                      {isOpp2Low && (
+                        <span className="text-[8px] text-red-500 font-black animate-pulse drop-shadow-[0_0_5px_rgba(239,68,68,0.8)]">
+                          ⚠️ LOW
+                        </span>
+                      )}
+                    </div>
                     <div
-                      className={`h-2 w-full bg-slate-900/90 rounded-full border overflow-hidden shadow-[0_0_10px_rgba(0,0,0,0.8)] ${
-                        stamina.partner <= MAX_PLAYER_STAMINA * 0.3
-                          ? "border-red-500/80"
-                          : isPartnerSelected
-                          ? "border-cyan-400/60"
-                          : "border-slate-700"
+                      className={`h-1.5 w-full bg-slate-900/80 rounded-full border overflow-hidden shadow-[0_0_10px_rgba(0,0,0,0.5)] ${
+                        isOpp2Low ? "border-red-500/80" : "border-slate-700"
                       }`}
                     >
                       <div
                         className={`h-full transition-[width] duration-500 ease-out ml-auto ${
-                          stamina.partner <= MAX_PLAYER_STAMINA * 0.3
-                            ? "bg-red-500 shadow-[0_0_15px_rgba(239,68,68,1)] animate-pulse"
-                            : "bg-gradient-to-l from-cyan-600 to-cyan-400 shadow-[0_0_10px_rgba(6,182,212,0.5)]"
+                          isOpp2Low
+                            ? "bg-red-500 shadow-[0_0_10px_rgba(239,68,68,0.8)]"
+                            : "bg-gradient-to-l from-red-600 to-red-400"
                         }`}
-                        style={{ width: `${(stamina.partner / MAX_PLAYER_STAMINA) * 100}%` }}
+                        style={{ width: `${opp2Pct}%` }}
                       />
                     </div>
-                  )}
-                </button>
-              </motion.div>
-            );
-          })()}
+                  </div>
+                </>
+              )}
+
+              {/* KLICKBARE SPIELER-KARTE LINKS (DU) */}
+              <button
+                type="button"
+                disabled={!canSwitchPlayer}
+                onClick={() => canSwitchPlayer && setActiveChar("you")}
+                className={`absolute bottom-3 left-3 flex flex-col gap-1.5 w-32 sm:w-40 px-2.5 py-2 rounded-xl border backdrop-blur-md transition-all text-left ${
+                  canSwitchPlayer
+                    ? "pointer-events-auto cursor-pointer active:scale-95"
+                    : "pointer-events-none"
+                } ${
+                  isYouSelected
+                    ? isTimerPhase
+                      ? "bg-purple-950/85 border-purple-400 shadow-[0_0_18px_rgba(168,85,247,0.55)] scale-[1.03]"
+                      : "bg-purple-950/75 border-purple-400/90 shadow-[0_0_14px_rgba(168,85,247,0.35)]"
+                    : canSwitchPlayer
+                    ? "bg-[#050b18]/80 border-slate-700/90 hover:border-purple-400/70 opacity-85 hover:opacity-100"
+                    : "bg-[#050b18]/60 border-slate-800/70 opacity-75"
+                }`}
+              >
+                <div className="flex justify-between items-center gap-1 w-full">
+                  <span
+                    className={`text-[10px] font-black uppercase tracking-widest truncate ${
+                      isYouSelected
+                        ? "text-purple-200 drop-shadow-[0_0_8px_rgba(168,85,247,0.85)]"
+                        : "text-purple-400/90"
+                    }`}
+                  >
+                    {playerName}
+                  </span>
+
+                  {staminaModeEnabled && isYouLow ? (
+                    <span className="text-[9px] text-red-400 font-black animate-pulse shrink-0">
+                      ⚠️ LOW
+                    </span>
+                  ) : canSwitchPlayer && commands.you.run ? (
+                    <span className="text-[8px] font-black px-1.5 py-0.5 rounded bg-purple-500/25 border border-purple-400/50 text-purple-200 shrink-0">
+                      → {commands.you.run}
+                    </span>
+                  ) : isYouSelected ? (
+                    <span className="w-2 h-2 rounded-full bg-purple-400 shadow-[0_0_8px_rgba(168,85,247,1)] shrink-0" />
+                  ) : canSwitchPlayer ? (
+                    <span className="text-[9px] font-black text-slate-400 shrink-0">⇄</span>
+                  ) : null}
+                </div>
+
+                {staminaModeEnabled && (
+                  <div
+                    className={`h-2 w-full bg-slate-900/90 rounded-full border overflow-hidden shadow-[0_0_10px_rgba(0,0,0,0.8)] ${
+                      isYouLow
+                        ? "border-red-500/80"
+                        : isYouSelected
+                        ? "border-purple-400/60"
+                        : "border-slate-700"
+                    }`}
+                  >
+                    <div
+                      className={`h-full transition-[width] duration-500 ease-out ${
+                        isYouLow
+                          ? "bg-red-500 shadow-[0_0_15px_rgba(239,68,68,1)] animate-pulse"
+                          : "bg-gradient-to-r from-purple-600 to-purple-400 shadow-[0_0_10px_rgba(168,85,247,0.5)]"
+                      }`}
+                      style={{ width: `${youPct}%` }}
+                    />
+                  </div>
+                )}
+              </button>
+
+              {/* KLICKBARE SPIELER-KARTE RECHTS (PARTNER) */}
+              <button
+                type="button"
+                disabled={!canSwitchPlayer}
+                onClick={() => canSwitchPlayer && setActiveChar("partner")}
+                className={`absolute bottom-3 right-3 flex flex-col gap-1.5 w-32 sm:w-40 px-2.5 py-2 rounded-xl border backdrop-blur-md transition-all text-right items-end ${
+                  canSwitchPlayer
+                    ? "pointer-events-auto cursor-pointer active:scale-95"
+                    : "pointer-events-none"
+                } ${
+                  isPartnerSelected
+                    ? isTimerPhase
+                      ? "bg-cyan-950/85 border-cyan-400 shadow-[0_0_18px_rgba(6,182,212,0.55)] scale-[1.03]"
+                      : "bg-cyan-950/75 border-cyan-400/90 shadow-[0_0_14px_rgba(6,182,212,0.35)]"
+                    : canSwitchPlayer
+                    ? "bg-[#050b18]/80 border-slate-700/90 hover:border-cyan-400/70 opacity-85 hover:opacity-100"
+                    : "bg-[#050b18]/60 border-slate-800/70 opacity-75"
+                }`}
+              >
+                <div className="flex justify-between items-center gap-1 w-full flex-row-reverse">
+                  <span
+                    className={`text-[10px] font-black uppercase tracking-widest truncate ${
+                      isPartnerSelected
+                        ? "text-cyan-200 drop-shadow-[0_0_8px_rgba(6,182,212,0.85)]"
+                        : "text-cyan-400/90"
+                    }`}
+                  >
+                    {partnerName}
+                  </span>
+
+                  {staminaModeEnabled && isPartnerLow ? (
+                    <span className="text-[9px] text-red-400 font-black animate-pulse shrink-0">
+                      ⚠️ LOW
+                    </span>
+                  ) : canSwitchPlayer && commands.partner.run ? (
+                    <span className="text-[8px] font-black px-1.5 py-0.5 rounded bg-cyan-500/25 border border-cyan-400/50 text-cyan-200 shrink-0">
+                      → {commands.partner.run}
+                    </span>
+                  ) : isPartnerSelected ? (
+                    <span className="w-2 h-2 rounded-full bg-cyan-400 shadow-[0_0_8px_rgba(6,182,212,1)] shrink-0" />
+                  ) : canSwitchPlayer ? (
+                    <span className="text-[9px] font-black text-slate-400 shrink-0">⇄</span>
+                  ) : null}
+                </div>
+
+                {staminaModeEnabled && (
+                  <div
+                    className={`h-2 w-full bg-slate-900/90 rounded-full border overflow-hidden shadow-[0_0_10px_rgba(0,0,0,0.8)] ${
+                      isPartnerLow
+                        ? "border-red-500/80"
+                        : isPartnerSelected
+                        ? "border-cyan-400/60"
+                        : "border-slate-700"
+                    }`}
+                  >
+                    <div
+                      className={`h-full transition-[width] duration-500 ease-out ml-auto ${
+                        isPartnerLow
+                          ? "bg-red-500 shadow-[0_0_15px_rgba(239,68,68,1)] animate-pulse"
+                          : "bg-gradient-to-l from-cyan-600 to-cyan-400 shadow-[0_0_10px_rgba(6,182,212,0.5)]"
+                      }`}
+                      style={{ width: `${partnerPct}%` }}
+                    />
+                  </div>
+                )}
+              </button>
+            </motion.div>
+          )}
         </AnimatePresence>
 
         <div className="absolute inset-0 z-10 w-full h-full">
           <ScenarioCourt3D
-            key={`court-${introTrigger}-${partnerName}`}
             arenaModel={currentArenaModel}
+            partnerId={activeLoadout.partner.id}
+            racketId={activeLoadout.racket.id}
             playIntro={playIntro}
             gameOver={gameOver}
             onIntroFinished={() => {
@@ -4548,11 +4610,13 @@ export default function GameScreen() {
             activeAiProfile={activeAiProfile}
             targetScore={currentTargetScore}
             matchTitle={currentMatchTitle}
-            {...({ showZoneLabels: isRookie, showCourtMarkings: isRookie } as any)}
+            showZoneLabels={isRookie}
+            showCourtMarkings={isRookie}
           />
         </div>
       </div>
 
+      {/* --- ACTION BAR (KONSTANTE HÖHE OHNE LAYOUT-SPRUNG) --- */}
       <div
         className={`w-full z-40 bg-[#050b18] border-t border-slate-700 p-2 sm:p-3 shadow-[0_-10px_30px_rgba(0,0,0,0.8)] flex flex-col gap-2 shrink-0 transition-opacity duration-700 ${
           isIntroPlaying || (gameOver && !showGameOverUI)
@@ -4635,7 +4699,7 @@ export default function GameScreen() {
               </div>
             </div>
 
-            {/* 🟢 ROOKIE-HILFE 3: Abfang-Radar-Tipp während der Ball fliegt (schaltet nach Scheibenkontakt live um) */}
+            {/* 🟢 ROOKIE-HILFE 3: Abfang-Radar-Tipp während der Ball fliegt */}
             {isRookie && isTimerPhase && activeRadarZones.length > 0 && (
               <div
                 className={`px-2.5 py-1 rounded-lg border text-[9px] font-black uppercase tracking-wider text-center animate-pulse ${
@@ -4781,6 +4845,7 @@ export default function GameScreen() {
                 )}
               </div>
             )}
+
             <button
               onClick={onMainButtonClick}
               disabled={(!canSubmit && !needsSupporterConfirm) || isTimerPhase}
@@ -4800,6 +4865,7 @@ export default function GameScreen() {
         )}
       </div>
 
+      {/* SCHLAG-AUSWAHL MODAL */}
       <AnimatePresence>
         {isShotModalOpen && (
           <>
@@ -4880,6 +4946,7 @@ export default function GameScreen() {
         )}
       </AnimatePresence>
 
+      {/* ERGEBNIS-OVERLAY NACH SCHLAG / PUNKT */}
       <AnimatePresence>
         {phase === "player_animating" && showResultOverlay && !gameOver && (
           <motion.div
