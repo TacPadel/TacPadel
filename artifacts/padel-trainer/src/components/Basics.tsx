@@ -341,10 +341,10 @@ const LEGAL_TEXTS: Record<
     disputeLabel: "Verbraucherstreitbeilegung / Universalschlichtungsstelle:",
     disputeText:
       "Wir sind nicht bereit oder verpflichtet, an Streitbeilegungsverfahren vor einer Verbraucherschlichtungsstelle teilzunehmen.",
-    rightsTitle: "Urheberrecht, Namensrechte & Credits",
-    trademarkLabel: "Namens- & Kennzeichenrechte:",
+    rightsTitle: "Marken-, Urheberrecht & Credits",
+    trademarkLabel: "Marken- & Kennzeichenhinweis:",
     trademarkText:
-      "Die Bezeichnung „TacPadel“ sowie die zugehörige App-Identität gehören Boris Sredojevic (TacPadel Academy). Eine unbefugte gewerbliche Nutzung ohne vorherige schriftliche Zustimmung ist untersagt.",
+      "„TacPadel“ ist eine Bezeichnung von Boris Sredojevic (Wortmarke zur Eintragung angemeldet). Die unbefugte Nutzung, Vervielfältigung oder Verwendung der Bezeichnung ohne ausdrückliche schriftliche Zustimmung ist untersagt.",
     copyrightLabel: "Urheberrecht (App & Inhalte):",
     copyrightText:
       "© 2026 TacPadel Academy – Boris Sredojevic. Alle Rechte vorbehalten. Sämtliche Inhalte dieser App (Texte, Taktik-Szenarien, 3D-Elemente, Grafiken und Quellcode) unterliegen dem Urheberrecht.",
@@ -383,10 +383,10 @@ const LEGAL_TEXTS: Record<
     disputeLabel: "Consumer Dispute Resolution:",
     disputeText:
       "We are neither willing nor obliged to participate in dispute resolution proceedings before a consumer arbitration board.",
-    rightsTitle: "Copyright, Naming Rights & Credits",
-    trademarkLabel: "Naming & Brand Rights:",
+    rightsTitle: "Trademark, Copyright & Credits",
+    trademarkLabel: "Trademark & Brand Notice:",
     trademarkText:
-      "The name \"TacPadel\" and its associated app identity belong to Boris Sredojevic (TacPadel Academy). Any unauthorized commercial use without prior written permission is prohibited.",
+      "\"TacPadel\" is a brand name of Boris Sredojevic (wordmark application pending). Any unauthorized use or reproduction of the name without prior written permission is prohibited.",
     copyrightLabel: "Copyright (App & Content):",
     copyrightText:
       "© 2026 TacPadel Academy – Boris Sredojevic. All rights reserved. All content in this app (texts, tactical scenarios, 3D assets, graphics and source code) is protected by copyright.",
@@ -425,10 +425,10 @@ const LEGAL_TEXTS: Record<
     disputeLabel: "Resolución de litigios en línea:",
     disputeText:
       "No estamos dispuestos ni obligados a participar en procedimientos de resolución de litigios ante una junta de arbitraje de consumo.",
-    rightsTitle: "Derechos de Autor, Nombre y Créditos",
-    trademarkLabel: "Derechos sobre el Nombre:",
+    rightsTitle: "Marca, Derechos de Autor y Créditos",
+    trademarkLabel: "Aviso de Marca:",
     trademarkText:
-      "La denominación «TacPadel» y la identidad asociada de la aplicación pertenecen a Boris Sredojevic (TacPadel Academy). Queda prohibido cualquier uso comercial no autorizado sin consentimiento previo por escrito.",
+      "«TacPadel» es una denominación de Boris Sredojevic (solicitud de marca denominativa en trámite). Queda prohibido cualquier uso o reproducción no autorizada del nombre sin consentimiento previo por escrito.",
     copyrightLabel: "Derechos de Autor (App y Contenidos):",
     copyrightText:
       "© 2026 TacPadel Academy – Boris Sredojevic. Todos los derechos reservados. Todos los contenidos de esta aplicación (textos, escenarios tácticos, elementos 3D, gráficos y código fuente) están protegidos por derechos de autor.",
