@@ -8,6 +8,7 @@ import { supabase } from "../../lib/supabase";
 import Effects from "./Effects";
 import CourtFloor from "./CourtFloor";
 import TacticalData from "./TacticalData";
+import StadiumAtmosphere from "./StadiumAtmosphere";
 import { AiProfile, AI_PROFILES } from "../../engine/AiProfiles";
 import {
   SHOP_PARTNERS,
@@ -18,7 +19,6 @@ import {
   resolveRacketItem,
 } from "../../lib/loadout";
 import { useTranslation } from "../../lib/i18n";
-import StadiumAtmosphere from "./StadiumAtmosphere";
 
 // =========================================================
 // ZENTRALE KAMERA-KONSTANTEN (Näher am Court & klarer Fokus)
@@ -149,23 +149,31 @@ function IntroCamera({
   const brokenLineupRef = useRef(false);
   const delayTimer = useRef(0);
 
-  const cameraPath = useMemo(() => new THREE.CatmullRomCurve3([
-    new THREE.Vector3(0, 0.5, -15),
-    new THREE.Vector3(0, 4.0, -7),
-    new THREE.Vector3(0, 1.5, 0),
-    new THREE.Vector3(0, 6.5, 10),
-    new THREE.Vector3(7, 10.2, 16.5),
-    DEFAULT_CAM_POS.clone()
-  ]), []);
+  const cameraPath = useMemo(
+    () =>
+      new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0, 0.5, -15),
+        new THREE.Vector3(0, 4.0, -7),
+        new THREE.Vector3(0, 1.5, 0),
+        new THREE.Vector3(0, 6.5, 10),
+        new THREE.Vector3(7, 10.2, 16.5),
+        DEFAULT_CAM_POS.clone(),
+      ]),
+    []
+  );
 
-  const lookAtPath = useMemo(() => new THREE.CatmullRomCurve3([
-    new THREE.Vector3(0, 1, 0),
-    new THREE.Vector3(0, 1, 5),
-    new THREE.Vector3(0, 3, 10),
-    new THREE.Vector3(0, 1, 4),
-    new THREE.Vector3(0, 0, 0),
-    DEFAULT_LOOK_AT.clone()
-  ]), []);
+  const lookAtPath = useMemo(
+    () =>
+      new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0, 1, 0),
+        new THREE.Vector3(0, 1, 5),
+        new THREE.Vector3(0, 3, 10),
+        new THREE.Vector3(0, 1, 4),
+        new THREE.Vector3(0, 0, 0),
+        DEFAULT_LOOK_AT.clone(),
+      ]),
+    []
+  );
 
   useFrame((state, delta) => {
     if (finishedRef.current) return;
@@ -217,26 +225,34 @@ function OutroCamera({ onCrash }: { onCrash: () => void }) {
   const progressRef = useRef(0);
   const hasCrashed = useRef(false);
 
-  const cameraPath = useMemo(() => new THREE.CatmullRomCurve3([
-    DEFAULT_CAM_POS.clone(),
-    new THREE.Vector3(0, 7.5, 6),
-    new THREE.Vector3(0.5, 6.23, -6),
-    new THREE.Vector3(0.5, 6.23, -11)
-  ]), []);
+  const cameraPath = useMemo(
+    () =>
+      new THREE.CatmullRomCurve3([
+        DEFAULT_CAM_POS.clone(),
+        new THREE.Vector3(0, 7.5, 6),
+        new THREE.Vector3(0.5, 6.23, -6),
+        new THREE.Vector3(0.5, 6.23, -11),
+      ]),
+    []
+  );
 
-  const lookAtPath = useMemo(() => new THREE.CatmullRomCurve3([
-    DEFAULT_LOOK_AT.clone(),
-    new THREE.Vector3(0.5, 6.23, -11),
-    new THREE.Vector3(0.5, 6.23, -11.5),
-    new THREE.Vector3(0.5, 6.23, -11.7)
-  ]), []);
+  const lookAtPath = useMemo(
+    () =>
+      new THREE.CatmullRomCurve3([
+        DEFAULT_LOOK_AT.clone(),
+        new THREE.Vector3(0.5, 6.23, -11),
+        new THREE.Vector3(0.5, 6.23, -11.5),
+        new THREE.Vector3(0.5, 6.23, -11.7),
+      ]),
+    []
+  );
 
   useFrame((state, delta) => {
     const safeDelta = Math.min(delta, 0.1);
     const speed = 0.35;
     progressRef.current += safeDelta * speed;
 
-    if (progressRef.current >= 0.90 && !hasCrashed.current) {
+    if (progressRef.current >= 0.9 && !hasCrashed.current) {
       hasCrashed.current = true;
       onCrash();
     }
@@ -550,6 +566,13 @@ export default function ScenarioCourt3D(props: Props) {
     }
   }, [props.playIntro]);
 
+  // Setzt die Schlussblende sauber zurück, wenn ein neues Match ohne Canvas-Remount startet
+  useEffect(() => {
+    if (!props.gameOver) {
+      setBlackout(false);
+    }
+  }, [props.gameOver]);
+
   useEffect(() => {
     if (props.partnerId) {
       const resolvedId = resolvePartnerItem(props.partnerId).id;
@@ -575,7 +598,9 @@ export default function ScenarioCourt3D(props: Props) {
       setPartnerName(resolvePartnerNameFromId(initialPartnerId));
 
       try {
-        const { data: { user } } = await supabase.auth.getUser();
+        const {
+          data: { user },
+        } = await supabase.auth.getUser();
         if (!user) {
           setPlayerName(t("guest_name"));
           return;
@@ -584,15 +609,15 @@ export default function ScenarioCourt3D(props: Props) {
         let name =
           user?.user_metadata?.display_name ||
           user?.user_metadata?.full_name ||
-          user?.email?.split('@')[0] ||
+          user?.email?.split("@")[0] ||
           t("guest_name");
         let resolvedPartnerId = initialPartnerId;
         let resolvedRacketId = initialRacketId;
 
         const { data: profileData } = await supabase
-          .from('user_stats')
-          .select('display_name, partner_id, equipped_racket')
-          .eq('id', user.id)
+          .from("user_stats")
+          .select("display_name, partner_id, equipped_racket")
+          .eq("id", user.id)
           .maybeSingle();
 
         if (profileData) {
@@ -620,7 +645,6 @@ export default function ScenarioCourt3D(props: Props) {
 
   return (
     <div className="relative w-full h-full bg-[#060913] overflow-hidden select-none">
-
       {/* 3D CANVAS-SCHICHT */}
       <div className="absolute inset-0 w-full h-full z-0 pointer-events-auto min-h-[250px]">
         <Canvas
@@ -630,19 +654,24 @@ export default function ScenarioCourt3D(props: Props) {
             antialias: true,
             toneMapping: THREE.ACESFilmicToneMapping,
             toneMappingExposure: 1.15,
-            powerPreference: "high-performance"
+            powerPreference: "high-performance",
           }}
           onCreated={({ gl }) => {
-            gl.domElement.addEventListener("webglcontextlost", (e) => {
-              e.preventDefault();
-              setEcoMode(true);
-            }, false);
+            gl.domElement.addEventListener(
+              "webglcontextlost",
+              (e) => {
+                e.preventDefault();
+                setEcoMode(true);
+              },
+              false
+            );
           }}
           className="w-full h-full cursor-crosshair"
         >
-          <color attach="background" args={['#02050d']} />
+          <color attach="background" args={["#020614"]} />
 
-                              <ambientLight intensity={0.16} color="#1e3a8a" />
+          {/* Spiegelungsfreies Nacht-Stadion-Setup mit schrägem Oberlicht für klare Spielfiguren */}
+          <ambientLight intensity={0.16} color="#1e3a8a" />
           <hemisphereLight args={["#e0f2fe", "#081226", ecoMode ? 0.5 : 0.36]} />
           <directionalLight
             position={[3, 14, 14]}
@@ -652,10 +681,13 @@ export default function ScenarioCourt3D(props: Props) {
           />
           <Environment preset="night" environmentIntensity={0.25} />
 
-
-
-          <Suspense fallback={<Html center className="text-white font-bold tracking-widest uppercase">{t("court_loading_arena")}</Html>}>
-
+          <Suspense
+            fallback={
+              <Html center className="text-white font-bold tracking-widest uppercase">
+                {t("court_loading_arena")}
+              </Html>
+            }
+          >
             {/* 1. INTRO KAMERA */}
             {!introFinished && !props.gameOver && (
               <IntroCamera
@@ -703,13 +735,10 @@ export default function ScenarioCourt3D(props: Props) {
             )}
 
             {/* 4. OUTRO KAMERA */}
-            {props.gameOver && (
-              <OutroCamera onCrash={() => setBlackout(true)} />
-            )}
+            {props.gameOver && <OutroCamera onCrash={() => setBlackout(true)} />}
 
-            {/* Bloom & Vignette */}
+            {/* Bloom, Vignette & Stadion-Atmosphäre */}
             <Effects lowQuality={ecoMode} />
-
             <StadiumAtmosphere
               lowQuality={ecoMode}
               playerScore={props.playerScore}
@@ -739,9 +768,9 @@ export default function ScenarioCourt3D(props: Props) {
             />
 
             {/* FELDKENNZEICHNUNGEN (A1-E5): Nur im Rookie-Modus (< 2000 TacScore) sichtbar */}
-            {(props.showZoneLabels || props.showCourtMarkings) && introFinished && !props.gameOver && (
-              <StaticCourtMarkings />
-            )}
+            {(props.showZoneLabels || props.showCourtMarkings) &&
+              introFinished &&
+              !props.gameOver && <StaticCourtMarkings />}
 
             <TacticalData
               {...props}
