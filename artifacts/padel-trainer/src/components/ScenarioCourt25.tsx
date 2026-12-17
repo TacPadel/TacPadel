@@ -1,6 +1,6 @@
 import React, { Suspense, useState, useEffect, useRef } from "react";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
-import { Html, Environment, Text } from "@react-three/drei";
+import { Html, Environment, Lightformer, Text } from "@react-three/drei";
 import * as THREE from "three";
 
 import { supabase } from "../lib/supabase";
@@ -426,30 +426,45 @@ function StadiumLEDScreen(props: Props) {
 // ==========================================
 export default function ScenarioCourt25(props: Props) {
   const { t } = useTranslation();
-  const [playerName, setPlayerName] = useState(() => t("guest_name"));
+  const [playerName, setPlayerName] = useState(
+    () => localStorage.getItem("tacpadel_display_name") || t("guest_name")
+  );
   const [ecoMode, setEcoMode] = useState<boolean>(() => isEcoModeEnabled());
 
   useEffect(() => {
     const fetchName = async () => {
       try {
+        // Offline-sicher: Session lokal auslesen statt Netzwerk-Call via getUser()
         const {
-          data: { user },
-        } = await supabase.auth.getUser();
+          data: { session },
+        } = await supabase.auth.getSession();
+        const user = session?.user;
+
         if (!user) {
           setPlayerName(t("guest_name"));
           return;
         }
+
         let name =
-          user?.user_metadata?.display_name ||
-          user?.user_metadata?.full_name ||
-          user?.email?.split("@")[0] ||
+          localStorage.getItem("tacpadel_display_name") ||
+          user.user_metadata?.display_name ||
+          user.user_metadata?.full_name ||
+          user.email?.split("@")[0] ||
           t("guest_name");
-        const { data: profileData } = await supabase
-          .from("user_stats")
-          .select("display_name")
-          .eq("id", user.id)
-          .maybeSingle();
-        if (profileData?.display_name) name = profileData.display_name;
+
+        if (navigator.onLine) {
+          const { data: profileData } = await supabase
+            .from("user_stats")
+            .select("display_name")
+            .eq("id", user.id)
+            .maybeSingle();
+
+          if (profileData?.display_name) {
+            name = profileData.display_name;
+            localStorage.setItem("tacpadel_display_name", name);
+          }
+        }
+
         setPlayerName(name);
       } catch (error) {
         console.error("Fehler beim Laden des Spielernamens:", error);
@@ -487,7 +502,42 @@ export default function ScenarioCourt25(props: Props) {
 
           <ambientLight intensity={0.1} color="#080d1e" />
           <directionalLight position={[0, 20, -10]} intensity={1.2} color="#ffffff" castShadow={false} />
-          <Environment preset="city" environmentIntensity={0.5} />
+
+          {/* Lokales Environment ohne externes HDR-CDN (erhält den helleren Trainer-Look) */}
+          <Environment resolution={128} frames={1} environmentIntensity={0.5}>
+            <Lightformer
+              form="rect"
+              intensity={2.4}
+              color="#f8fafc"
+              position={[0, 14, 2]}
+              rotation={[Math.PI / 2, 0, 0]}
+              scale={[24, 32, 1]}
+            />
+            <Lightformer
+              form="rect"
+              intensity={1.4}
+              color="#bae6fd"
+              position={[-14, 6, -4]}
+              rotation={[0, Math.PI / 2, 0]}
+              scale={[22, 10, 1]}
+            />
+            <Lightformer
+              form="rect"
+              intensity={1.4}
+              color="#fde68a"
+              position={[14, 6, -4]}
+              rotation={[0, -Math.PI / 2, 0]}
+              scale={[22, 10, 1]}
+            />
+            <Lightformer
+              form="rect"
+              intensity={0.9}
+              color="#1e293b"
+              position={[0, -6, 0]}
+              rotation={[-Math.PI / 2, 0, 0]}
+              scale={[32, 32, 1]}
+            />
+          </Environment>
 
           <Suspense
             fallback={
@@ -496,7 +546,7 @@ export default function ScenarioCourt25(props: Props) {
               </Html>
             }
           >
-            <Effects />
+            <Effects lowQuality={ecoMode} />
             <CourtFloor
               serverId={props.hitterId}
               playerScore={props.playerScore}
