@@ -1,6 +1,6 @@
 import React, { Suspense, useState, useEffect, useRef, useMemo } from "react";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
-import { OrbitControls, Html, Environment, Text } from "@react-three/drei";
+import { OrbitControls, Html, Environment, Lightformer, Text } from "@react-three/drei";
 import * as THREE from "three";
 
 import { supabase } from "../../lib/supabase";
@@ -598,37 +598,44 @@ export default function ScenarioCourt3D(props: Props) {
       setPartnerName(resolvePartnerNameFromId(initialPartnerId));
 
       try {
+        // Offline-sicher: liest Session lokal statt getUser()-Netzwerkzwang
         const {
-          data: { user },
-        } = await supabase.auth.getUser();
+          data: { session },
+        } = await supabase.auth.getSession();
+        const user = session?.user;
+
         if (!user) {
           setPlayerName(t("guest_name"));
           return;
         }
 
         let name =
-          user?.user_metadata?.display_name ||
-          user?.user_metadata?.full_name ||
-          user?.email?.split("@")[0] ||
+          localStorage.getItem("tacpadel_display_name") ||
+          user.user_metadata?.display_name ||
+          user.user_metadata?.full_name ||
+          user.email?.split("@")[0] ||
           t("guest_name");
         let resolvedPartnerId = initialPartnerId;
         let resolvedRacketId = initialRacketId;
 
-        const { data: profileData } = await supabase
-          .from("user_stats")
-          .select("display_name, partner_id, equipped_racket")
-          .eq("id", user.id)
-          .maybeSingle();
+        if (navigator.onLine) {
+          const { data: profileData } = await supabase
+            .from("user_stats")
+            .select("display_name, partner_id, equipped_racket")
+            .eq("id", user.id)
+            .maybeSingle();
 
-        if (profileData) {
-          if (profileData.display_name) {
-            name = profileData.display_name;
-          }
-          if (!locked && !props.partnerId && profileData.partner_id) {
-            resolvedPartnerId = resolvePartnerItem(profileData.partner_id).id;
-          }
-          if (!locked && !props.racketId && profileData.equipped_racket) {
-            resolvedRacketId = resolveRacketItem(profileData.equipped_racket).id;
+          if (profileData) {
+            if (profileData.display_name) {
+              name = profileData.display_name;
+              localStorage.setItem("tacpadel_display_name", name);
+            }
+            if (!locked && !props.partnerId && profileData.partner_id) {
+              resolvedPartnerId = resolvePartnerItem(profileData.partner_id).id;
+            }
+            if (!locked && !props.racketId && profileData.equipped_racket) {
+              resolvedRacketId = resolveRacketItem(profileData.equipped_racket).id;
+            }
           }
         }
 
@@ -670,7 +677,7 @@ export default function ScenarioCourt3D(props: Props) {
         >
           <color attach="background" args={["#020614"]} />
 
-          {/* Spiegelungsfreies Nacht-Stadion-Setup mit schrägem Oberlicht für klare Spielfiguren */}
+          {/* Spiegelungsfreies Nacht-Stadion-Setup (100 % lokal ohne externes HDR-CDN) */}
           <ambientLight intensity={0.16} color="#1e3a8a" />
           <hemisphereLight args={["#e0f2fe", "#081226", ecoMode ? 0.5 : 0.36]} />
           <directionalLight
@@ -679,7 +686,31 @@ export default function ScenarioCourt3D(props: Props) {
             color="#ffffff"
             castShadow={false}
           />
-          <Environment preset="night" environmentIntensity={0.25} />
+          <Environment resolution={128} frames={1} environmentIntensity={0.25}>
+            <Lightformer
+              form="rect"
+              intensity={2.2}
+              color="#dbeafe"
+              position={[0, 12, 0]}
+              rotation={[Math.PI / 2, 0, 0]}
+              scale={[20, 30, 1]}
+            />
+            <Lightformer
+              form="rect"
+              intensity={1.1}
+              color="#1d4ed8"
+              position={[0, 4, -18]}
+              scale={[30, 10, 1]}
+            />
+            <Lightformer
+              form="rect"
+              intensity={0.9}
+              color="#0f172a"
+              position={[0, -6, 0]}
+              rotation={[-Math.PI / 2, 0, 0]}
+              scale={[30, 30, 1]}
+            />
+          </Environment>
 
           <Suspense
             fallback={
