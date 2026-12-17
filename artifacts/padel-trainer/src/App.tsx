@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from "react";
+import React, { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import SplashScreen from "./components/SplashScreen";
 import Navigation from "./components/Navigation";
 import HomeView from "./components/HomeView";
@@ -13,6 +13,7 @@ import { usePoints } from './lib/usePoints';
 import { useAuth } from './lib/AuthContext';
 import { supabase } from './lib/supabase';
 import { useProgress, Level } from './lib/useProgress';
+import { useOnlineStatus } from './lib/useOnlineStatus';
 import { Capacitor } from '@capacitor/core';
 import { App as CapacitorApp } from '@capacitor/app';
 import { Browser } from '@capacitor/browser';
@@ -44,6 +45,10 @@ const CRASH_COURSE_STEPS: Level[] = ["Schlag", "Schlagrichtung", "Laufrichtung",
 const CRASH_COURSE_BONUS_POINTS = 1500;
 /** Verzögerung vor dem Result-Popup im Taktik-Trainer, damit Schlag-Animation & Ballflug voll sichtbar sind */
 const TRAINER_RESULT_DELAY_MS = 1900;
+
+const CACHED_PROFILE_KEY = "tacpadel_cached_profile";
+const CACHED_LB_ALL_KEY = "tacpadel_cached_lb_all";
+const CACHED_LB_SEASON_KEY = "tacpadel_cached_lb_season";
 
 type Tab = "home" | "trainer" | "game" | "board" | "taktik" | "basics" | "login" | "profile" | "playbook" | "coach";
 
@@ -165,18 +170,26 @@ function WelcomeModal({ user, onComplete }: { user: any, onComplete: () => void 
     if (!username.trim()) return;
     setIsSaving(true);
 
-    await supabase.auth.updateUser({ data: { display_name: username } });
+    try {
+      localStorage.setItem("tacpadel_display_name", username.trim());
 
-    const { data: { session } } = await supabase.auth.getSession();
-    if (session?.user) {
-      await supabase
-        .from('user_stats')
-        .upsert({
-          id: session.user.id,
-          email: session.user.email,
-          display_name: username,
-          avatar_url: session.user.user_metadata?.avatar_url || null
-        }, { onConflict: 'id' });
+      if (navigator.onLine) {
+        await supabase.auth.updateUser({ data: { display_name: username } });
+
+        const { data: { session } } = await supabase.auth.getSession();
+        if (session?.user) {
+          await supabase
+            .from('user_stats')
+            .upsert({
+              id: session.user.id,
+              email: session.user.email,
+              display_name: username,
+              avatar_url: session.user.user_metadata?.avatar_url || null
+            }, { onConflict: 'id' });
+        }
+      }
+    } catch (err) {
+      console.warn("Offline: Spielername nur lokal gespeichert.", err);
     }
 
     setIsSaving(false);
@@ -462,20 +475,26 @@ function GuestSignupPromptModal({
 }
 
 const updateSupabaseScore = async (newTotalPoints: number) => {
-  const { data: { session } } = await supabase.auth.getSession();
+  if (typeof navigator !== "undefined" && !navigator.onLine) return;
 
-  if (session?.user) {
-    const { error } = await supabase
-      .from('user_stats')
-      .upsert({
-        id: session.user.id,
-        email: session.user.email,
-        points: newTotalPoints
-      });
+  try {
+    const { data: { session } } = await supabase.auth.getSession();
 
-    if (error) {
-      console.error("Fehler beim Speichern der Stats:", error);
+    if (session?.user) {
+      const { error } = await supabase
+        .from('user_stats')
+        .upsert({
+          id: session.user.id,
+          email: session.user.email,
+          points: newTotalPoints
+        });
+
+      if (error) {
+        console.error("Fehler beim Speichern der Stats:", error);
+      }
     }
+  } catch (err) {
+    console.warn("Offline: Score-Sync übersprungen", err);
   }
 };
 
@@ -510,12 +529,17 @@ const getAdjacentZones = (zoneId: string) => {
 export default function App(): React.JSX.Element {
   const { lang, t } = useTranslation();
   const { entitlements, loading: entitlementsLoading } = useEntitlements();
+  const isOnline = useOnlineStatus();
 
   const [activeTab, setActiveTab] = useState<Tab>(() => {
     const savedTab = localStorage.getItem("tacpadel_activeTab");
     if (!savedTab) return "home";
-    if (savedTab === "strategy") return "playbook";
-    return savedTab as Tab;
+    const resolved = (savedTab === "strategy" ? "playbook" : savedTab) as Tab;
+    // Startet die App offline, nicht in einen reinen Online-Tab springen
+    if (typeof navigator !== "undefined" && !navigator.onLine && (resolved === "game" || resolved === "login")) {
+      return "home";
+    }
+    return resolved;
   });
 
   const [email, setEmail] = useState("");
@@ -527,13 +551,38 @@ export default function App(): React.JSX.Element {
   const [selectedPublicUserId, setSelectedPublicUserId] = useState<string | null>(null);
   const [selectedPublicUserTab, setSelectedPublicUserTab] = useState<"single" | "tournament">("single");
 
+  // Offline-Hinweis-Toast bei Klick auf reine Online-Funktionen
+  const [offlineNoticeToast, setOfflineNoticeToast] = useState<string | null>(null);
+  const offlineToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showOfflineNotice = useCallback((customMsg?: string) => {
+    if (offlineToastTimerRef.current) clearTimeout(offlineToastTimerRef.current);
+    const defaultMsg =
+      lang === "en"
+        ? "Internet connection required. Trainer, Basics & Board work offline."
+        : lang === "es"
+        ? "Requiere conexión a internet. Entrenador, Basics y Pizarra funcionan sin conexión."
+        : "Internetverbindung erforderlich. Trainer, Basics & Taktikboard sind offline nutzbar.";
+    setOfflineNoticeToast(customMsg || defaultMsg);
+    offlineToastTimerRef.current = setTimeout(() => {
+      setOfflineNoticeToast(null);
+      offlineToastTimerRef.current = null;
+    }, 3500);
+  }, [lang]);
+
+  useEffect(() => {
+    return () => {
+      if (offlineToastTimerRef.current) clearTimeout(offlineToastTimerRef.current);
+    };
+  }, []);
+
   // Geteilter 3D-Replay-Link (?play=<code> oder ?replay=...) + Trainer-Playbook-Status + Gast-Migration
   const [sharedReplay, setSharedReplay] = useState<{
-  title: string;
-  context: ReplayContext;
-  sourcePlayId?: string;
-  isExternalShare?: boolean;
-} | null>(null);
+    title: string;
+    context: ReplayContext;
+    sourcePlayId?: string;
+    isExternalShare?: boolean;
+  } | null>(null);
   const [savedTrainerScenarioToPb, setSavedTrainerScenarioToPb] = useState(false);
   const [pbLimitToast, setPbLimitToast] = useState<string | null>(null);
   const [showGuestMigratedToast, setShowGuestMigratedToast] = useState(false);
@@ -542,57 +591,83 @@ export default function App(): React.JSX.Element {
     localStorage.setItem("tacpadel_activeTab", activeTab);
   }, [activeTab]);
 
-  const [dbLeaderboard, setDbLeaderboard] = useState<DBPlayer[]>([]);
-  const [dbSeasonLeaderboard, setDbSeasonLeaderboard] = useState<DBPlayer[]>([]);
+  const [dbLeaderboard, setDbLeaderboard] = useState<DBPlayer[]>(() => {
+    try {
+      const cached = localStorage.getItem(CACHED_LB_ALL_KEY);
+      return cached ? JSON.parse(cached) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [dbSeasonLeaderboard, setDbSeasonLeaderboard] = useState<DBPlayer[]>(() => {
+    try {
+      const cached = localStorage.getItem(CACHED_LB_SEASON_KEY);
+      return cached ? JSON.parse(cached) : [];
+    } catch {
+      return [];
+    }
+  });
 
   useEffect(() => {
+    if (!isOnline) return;
+
     const fetchLeaderboards = async () => {
-      const { data: allData, error: errAll } = await supabase
-        .from('user_stats')
-        .select('id, email, points, tac_points, display_name, avatar_url')
-        .order('points', { ascending: false })
-        .limit(20);
+      try {
+        const { data: allData, error: errAll } = await supabase
+          .from('user_stats')
+          .select('id, email, points, tac_points, display_name, avatar_url')
+          .order('points', { ascending: false })
+          .limit(20);
 
-      if (!errAll && allData) {
-        const formattedAll = allData.map((user: any) => {
-          const emailFallback = user.email ? user.email.split('@')[0] : t("player_fallback");
-          const finalName = user.display_name && user.display_name.trim() !== ""
-            ? user.display_name
-            : emailFallback;
+        if (!errAll && allData) {
+          const formattedAll = allData.map((user: any) => {
+            const emailFallback = user.email ? user.email.split('@')[0] : t("player_fallback");
+            const finalName = user.display_name && user.display_name.trim() !== ""
+              ? user.display_name
+              : emailFallback;
 
-          return {
-            id: user.id,
-            name: finalName,
-            score: user.points || 0,
-            tacPoints: user.tac_points || 0,
-            avatar_url: user.avatar_url
-          };
-        });
-        setDbLeaderboard(formattedAll);
-      }
+            return {
+              id: user.id,
+              name: finalName,
+              score: user.points || 0,
+              tacPoints: user.tac_points || 0,
+              avatar_url: user.avatar_url
+            };
+          });
+          setDbLeaderboard(formattedAll);
+          try {
+            localStorage.setItem(CACHED_LB_ALL_KEY, JSON.stringify(formattedAll));
+          } catch {}
+        }
 
-      const { data: seasonData, error: errSeason } = await supabase
-        .from('user_stats')
-        .select('id, email, points, tac_points, display_name, avatar_url')
-        .order('tac_points', { ascending: false })
-        .limit(20);
+        const { data: seasonData, error: errSeason } = await supabase
+          .from('user_stats')
+          .select('id, email, points, tac_points, display_name, avatar_url')
+          .order('tac_points', { ascending: false })
+          .limit(20);
 
-      if (!errSeason && seasonData) {
-        const formattedSeason = seasonData.map((user: any) => {
-          const emailFallback = user.email ? user.email.split('@')[0] : t("player_fallback");
-          const finalName = user.display_name && user.display_name.trim() !== ""
-            ? user.display_name
-            : emailFallback;
+        if (!errSeason && seasonData) {
+          const formattedSeason = seasonData.map((user: any) => {
+            const emailFallback = user.email ? user.email.split('@')[0] : t("player_fallback");
+            const finalName = user.display_name && user.display_name.trim() !== ""
+              ? user.display_name
+              : emailFallback;
 
-          return {
-            id: user.id,
-            name: finalName,
-            score: user.tac_points || 0,
-            tacPoints: user.tac_points || 0,
-            avatar_url: user.avatar_url
-          };
-        });
-        setDbSeasonLeaderboard(formattedSeason);
+            return {
+              id: user.id,
+              name: finalName,
+              score: user.tac_points || 0,
+              tacPoints: user.tac_points || 0,
+              avatar_url: user.avatar_url
+            };
+          });
+          setDbSeasonLeaderboard(formattedSeason);
+          try {
+            localStorage.setItem(CACHED_LB_SEASON_KEY, JSON.stringify(formattedSeason));
+          } catch {}
+        }
+      } catch (err) {
+        console.warn("Ranglisten konnten nicht aktualisiert werden:", err);
       }
     };
 
@@ -600,12 +675,19 @@ export default function App(): React.JSX.Element {
 
     window.addEventListener("tacpadel-stats-updated", fetchLeaderboards);
     return () => window.removeEventListener("tacpadel-stats-updated", fetchLeaderboards);
-  }, []);
+  }, [isOnline]);
 
   const { points: totalPoints, addPoints } = usePoints();
   const { user, signOut } = useAuth();
 
-  const [dbProfile, setDbProfile] = useState<{ display_name?: string, avatar_url?: string, tac_points?: number } | null>(null);
+  const [dbProfile, setDbProfile] = useState<{ display_name?: string, avatar_url?: string, tac_points?: number } | null>(() => {
+    try {
+      const cached = localStorage.getItem(CACHED_PROFILE_KEY);
+      return cached ? JSON.parse(cached) : null;
+    } catch {
+      return null;
+    }
+  });
 
   useEffect(() => {
     if (!user?.id) {
@@ -613,15 +695,36 @@ export default function App(): React.JSX.Element {
       return undefined;
     }
 
-    const fetchDbProfile = async () => {
-      const { data } = await supabase
-        .from('user_stats')
-        .select('display_name, avatar_url, tac_points')
-        .eq('id', user.id)
-        .maybeSingle();
+    // Lokalen Cache sofort anwenden (wichtig für Offline-Start)
+    try {
+      const cachedRaw = localStorage.getItem(CACHED_PROFILE_KEY);
+      if (cachedRaw) {
+        const parsed = JSON.parse(cachedRaw);
+        if (parsed.userId === user.id) {
+          setDbProfile(parsed);
+        }
+      }
+    } catch {}
 
-      if (data) {
-        setDbProfile(data);
+    if (!isOnline) return undefined;
+
+    const fetchDbProfile = async () => {
+      try {
+        const { data } = await supabase
+          .from('user_stats')
+          .select('display_name, avatar_url, tac_points')
+          .eq('id', user.id)
+          .maybeSingle();
+
+        if (data) {
+          setDbProfile(data);
+          try {
+            localStorage.setItem(CACHED_PROFILE_KEY, JSON.stringify({ userId: user.id, ...data }));
+            if (data.display_name) localStorage.setItem("tacpadel_display_name", data.display_name);
+          } catch {}
+        }
+      } catch (err) {
+        console.warn("Profil konnte offline nicht geladen werden:", err);
       }
     };
 
@@ -632,12 +735,12 @@ export default function App(): React.JSX.Element {
       if (typeof detail?.tac_points === "number") {
         setDbProfile((prev) => ({ ...(prev || {}), tac_points: detail.tac_points }));
       }
-      fetchDbProfile();
+      if (navigator.onLine) fetchDbProfile();
     };
 
     window.addEventListener("tacpadel-stats-updated", handleStatsUpdated);
     return () => window.removeEventListener("tacpadel-stats-updated", handleStatsUpdated);
-  }, [user]);
+  }, [user, isOnline]);
 
   const finalUserName = dbProfile?.display_name || user?.user_metadata?.display_name || user?.user_metadata?.full_name || user?.email?.split('@')[0] || "Gast";
   const finalAvatarUrl = dbProfile?.avatar_url || user?.user_metadata?.avatar_url;
@@ -789,8 +892,25 @@ export default function App(): React.JSX.Element {
     setActiveTab("trainer");
   };
 
-  // Zentraler Tab-Wechsler: blockiert "game" für Gäste vor Abschluss des 4/4-Crashkurses
+  // Zentraler Tab-Wechsler: blockiert Online-Only-Tabs offline sowie "game" für Gäste vor 4/4-Crashkurs
   const handleTabChange = (nextTab: Tab) => {
+    if (!isOnline && (nextTab === "game" || nextTab === "login")) {
+      showOfflineNotice(
+        nextTab === "game"
+          ? lang === "en"
+            ? "Matches & Tournaments require internet. Trainer, Basics & Board work offline!"
+            : lang === "es"
+            ? "Los partidos y torneos requieren internet. ¡Entrenador, Basics y Pizarra funcionan sin conexión!"
+            : "Matches & Turniere benötigen Internet. Trainer, Basics & Board funktionieren offline!"
+          : lang === "en"
+          ? "Sign-in requires an internet connection."
+          : lang === "es"
+          ? "Iniciar sesión requiere conexión a internet."
+          : "Anmeldung benötigt eine Internetverbindung."
+      );
+      return;
+    }
+
     if (nextTab === "game" && !isGameUnlocked) {
       setShowGameLockedModal(true);
       return;
@@ -822,62 +942,70 @@ export default function App(): React.JSX.Element {
 
   useEffect(() => {
     const claimCrashCourseBonus = async () => {
-      if (!user?.id) return;
+      if (!user?.id || !isOnline) return;
       if (localStorage.getItem("tacpadel_pending_crashcourse_bonus") !== "true") return;
 
-      localStorage.removeItem("tacpadel_pending_crashcourse_bonus");
-      localStorage.setItem("tacpadel_guest_crashcourse_done", "true");
-      setCrashCourseDone(true);
-      setIsCrashCourse(false);
-
-      const { data: existing } = await supabase
-        .from("user_stats")
-        .select("points")
-        .eq("id", user.id)
-        .maybeSingle();
-
-      const currentDbPoints = existing?.points || 0;
-      if (currentDbPoints < CRASH_COURSE_BONUS_POINTS) {
-        const diff = CRASH_COURSE_BONUS_POINTS - currentDbPoints;
-        localStorage.setItem("tacpadel_score", String(CRASH_COURSE_BONUS_POINTS));
-
-        await supabase
+      try {
+        const { data: existing } = await supabase
           .from("user_stats")
-          .upsert(
-            {
-              id: user.id,
-              email: user.email,
-              points: CRASH_COURSE_BONUS_POINTS,
-            },
-            { onConflict: "id" }
-          );
+          .select("points")
+          .eq("id", user.id)
+          .maybeSingle();
 
-        addPoints(diff);
-        setShowBonusClaimedToast(true);
-        setTimeout(() => setShowBonusClaimedToast(false), 5000);
+        localStorage.removeItem("tacpadel_pending_crashcourse_bonus");
+        localStorage.setItem("tacpadel_guest_crashcourse_done", "true");
+        setCrashCourseDone(true);
+        setIsCrashCourse(false);
+
+        const currentDbPoints = existing?.points || 0;
+        if (currentDbPoints < CRASH_COURSE_BONUS_POINTS) {
+          const diff = CRASH_COURSE_BONUS_POINTS - currentDbPoints;
+          localStorage.setItem("tacpadel_score", String(CRASH_COURSE_BONUS_POINTS));
+
+          await supabase
+            .from("user_stats")
+            .upsert(
+              {
+                id: user.id,
+                email: user.email,
+                points: CRASH_COURSE_BONUS_POINTS,
+              },
+              { onConflict: "id" }
+            );
+
+          addPoints(diff);
+          setShowBonusClaimedToast(true);
+          setTimeout(() => setShowBonusClaimedToast(false), 5000);
+        }
+      } catch (err) {
+        console.warn("Bonus-Claim wird beim nächsten Online-Start erneut versucht:", err);
       }
     };
 
     claimCrashCourseBonus();
-  }, [user]);
+  }, [user, isOnline]);
 
   // Übernimmt lokal erstellte Gast-Spielzüge & Gast-Coach-Daten automatisch beim Login
   useEffect(() => {
-    if (!user?.id || entitlementsLoading || entitlements.isGuest) return;
+    if (!user?.id || !isOnline || entitlementsLoading || entitlements.isGuest) return;
     let active = true;
 
     const runGuestMigration = async () => {
-      const migratedPlays = await migrateGuestPlaybookToUser(
-        user.id,
-        entitlements.maxPlaybookSlots
-      );
-      const migratedCoach = migrateGuestCoachStatsToUser(user.id);
+      try {
+        const migratedPlays = await migrateGuestPlaybookToUser(
+          user.id,
+          entitlements.maxPlaybookSlots
+        );
+        const migratedCoach = migrateGuestCoachStatsToUser(user.id);
 
-      if (!active) return;
-      if (migratedPlays > 0 || migratedCoach > 0) {
-        window.dispatchEvent(new Event("tacpadel-playbook-updated"));
-        setShowGuestMigratedToast(true);
-        setTimeout(() => setShowGuestMigratedToast(false), 4800);
+        if (!active) return;
+        if (migratedPlays > 0 || migratedCoach > 0) {
+          window.dispatchEvent(new Event("tacpadel-playbook-updated"));
+          setShowGuestMigratedToast(true);
+          setTimeout(() => setShowGuestMigratedToast(false), 4800);
+        }
+      } catch (err) {
+        console.warn("Gast-Migration auf später verschoben:", err);
       }
     };
 
@@ -885,7 +1013,7 @@ export default function App(): React.JSX.Element {
     return () => {
       active = false;
     };
-  }, [user?.id, entitlementsLoading, entitlements.isGuest, entitlements.maxPlaybookSlots]);
+  }, [user?.id, isOnline, entitlementsLoading, entitlements.isGuest, entitlements.maxPlaybookSlots]);
 
   // Öffnet ein per Link geteiltes Szenario direkt im Taktik-Trainer (?scenario=ID)
   const openSharedScenarioById = (targetId: number): boolean => {
@@ -936,15 +1064,17 @@ export default function App(): React.JSX.Element {
     const urlParams = new URLSearchParams(window.location.search);
 
     const playCode = urlParams.get("play");
-    if (playCode) {
-      fetchSharedReplayByCode(playCode).then((decoded) => {
-        if (decoded) {
-          setSharedReplay(decoded);
-          setActiveTab("playbook");
-          setHasRestored(true);
-          window.history.replaceState({}, "", window.location.pathname);
-        }
-      });
+    if (playCode && navigator.onLine) {
+      fetchSharedReplayByCode(playCode)
+        .then((decoded) => {
+          if (decoded) {
+            setSharedReplay(decoded);
+            setActiveTab("playbook");
+            setHasRestored(true);
+            window.history.replaceState({}, "", window.location.pathname);
+          }
+        })
+        .catch(() => {});
       return;
     }
 
@@ -1272,6 +1402,8 @@ export default function App(): React.JSX.Element {
   }, [user, activeTab]);
 
   useEffect(() => {
+    if (!isOnline) return;
+
     const channel = supabase
       .channel('public:profiles')
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'profiles' }, (payload) => {
@@ -1284,7 +1416,7 @@ export default function App(): React.JSX.Element {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, []);
+  }, [isOnline]);
 
   useEffect(() => {
     const isNativeApp = Capacitor.isNativePlatform();
@@ -1294,14 +1426,16 @@ export default function App(): React.JSX.Element {
       if (url.includes('play=')) {
         const queryPart = url.includes('?') ? url.split('?')[1].split('#')[0] : '';
         const playCode = new URLSearchParams(queryPart).get('play');
-        if (playCode) {
-          const decoded = await fetchSharedReplayByCode(playCode);
-          if (decoded) {
-            setSharedReplay(decoded);
-            setActiveTab("playbook");
-            setHasRestored(true);
-            return;
-          }
+        if (playCode && navigator.onLine) {
+          try {
+            const decoded = await fetchSharedReplayByCode(playCode);
+            if (decoded) {
+              setSharedReplay(decoded);
+              setActiveTab("playbook");
+              setHasRestored(true);
+              return;
+            }
+          } catch {}
         }
       }
 
@@ -1399,7 +1533,19 @@ export default function App(): React.JSX.Element {
     };
   }, []);
 
+  const offlineAuthMsg =
+    lang === "en"
+      ? "No internet connection. Please reconnect to sign in."
+      : lang === "es"
+      ? "Sin conexión a internet. Conéctate para iniciar sesión."
+      : "Keine Internetverbindung. Bitte verbinde dich für die Anmeldung.";
+
   const handleGoogleLogin = async () => {
+    if (!isOnline) {
+      setAuthMsg({ type: 'error', text: offlineAuthMsg });
+      return;
+    }
+
     const isNative = Capacitor.isNativePlatform();
 
     const redirectUrl = isNative
@@ -1429,6 +1575,11 @@ export default function App(): React.JSX.Element {
   };
 
   const handleAppleLogin = async () => {
+    if (!isOnline) {
+      setAuthMsg({ type: 'error', text: offlineAuthMsg });
+      return;
+    }
+
     const isNative = Capacitor.isNativePlatform();
 
     const redirectUrl = isNative
@@ -1459,6 +1610,11 @@ export default function App(): React.JSX.Element {
 
   const handleEmailAuth = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isOnline) {
+      setAuthMsg({ type: 'error', text: offlineAuthMsg });
+      return;
+    }
+
     setAuthLoading(true);
     setAuthMsg(null);
 
@@ -1467,24 +1623,28 @@ export default function App(): React.JSX.Element {
       ? 'tacpadel://callback/'
       : window.location.origin;
 
-    if (isSignUp) {
-      const { error } = await supabase.auth.signUp({
-        email,
-        password,
-        options: {
-          emailRedirectTo: redirectUrl,
+    try {
+      if (isSignUp) {
+        const { error } = await supabase.auth.signUp({
+          email,
+          password,
+          options: {
+            emailRedirectTo: redirectUrl,
+          }
+        });
+        if (error) {
+          setAuthMsg({ type: 'error', text: error.message });
+        } else {
+          setAuthMsg({ type: 'success', text: t("login_success_signup") });
         }
-      });
-      if (error) {
-        setAuthMsg({ type: 'error', text: error.message });
       } else {
-        setAuthMsg({ type: 'success', text: t("login_success_signup") });
+        const { error } = await supabase.auth.signInWithPassword({ email, password });
+        if (error) {
+          setAuthMsg({ type: 'error', text: t("login_err_credentials") });
+        }
       }
-    } else {
-      const { error } = await supabase.auth.signInWithPassword({ email, password });
-      if (error) {
-        setAuthMsg({ type: 'error', text: t("login_err_credentials") });
-      }
+    } catch {
+      setAuthMsg({ type: 'error', text: offlineAuthMsg });
     }
     setAuthLoading(false);
   };
@@ -1839,6 +1999,17 @@ export default function App(): React.JSX.Element {
   };
 
   const handleLogout = async () => {
+    if (!isOnline) {
+      showOfflineNotice(
+        lang === "en"
+          ? "Signing out requires an internet connection."
+          : lang === "es"
+          ? "Cerrar sesión requiere conexión a internet."
+          : "Abmelden benötigt eine Internetverbindung."
+      );
+      return;
+    }
+
     await signOut();
     localStorage.clear();
     sessionStorage.clear();
@@ -1947,6 +2118,38 @@ export default function App(): React.JSX.Element {
       </div>
     </header>
 
+    {/* OFFLINE-LIGHT STATUS-BANNER */}
+    <AnimatePresence>
+      {!isOnline && (
+        <motion.div
+          initial={{ opacity: 0, y: -12 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -12 }}
+          className="w-full max-w-4xl px-3 pt-2 z-20 shrink-0"
+        >
+          <div className="w-full bg-amber-950/85 border border-amber-500/50 backdrop-blur-md rounded-xl px-3.5 py-2 flex items-center justify-between gap-2 shadow-[0_0_20px_rgba(245,158,11,0.2)]">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse shrink-0" />
+              <span className="text-[10px] sm:text-xs font-black uppercase tracking-wider text-amber-200 truncate">
+                {lang === "en"
+                  ? "Offline Mode — Trainer, Basics & Board ready"
+                  : lang === "es"
+                  ? "Modo sin conexión — Entrenador, Basics y Pizarra listos"
+                  : "Offline-Modus — Trainer, Basics & Board verfügbar"}
+              </span>
+            </div>
+            <span className="text-[9px] font-bold text-amber-400/90 uppercase tracking-widest shrink-0 hidden sm:inline">
+              {lang === "en"
+                ? "Online-Only paused"
+                : lang === "es"
+                ? "Funciones online pausadas"
+                : "Online-Features pausiert"}
+            </span>
+          </div>
+        </motion.div>
+      )}
+    </AnimatePresence>
+
       {/* Hintergrundbild fest in den tiefsten Hintergrund (-z-10) legen */}
       <div className="fixed inset-0 pointer-events-none -z-10 flex items-center justify-center opacity-40 mix-blend-screen">
         <img
@@ -2039,14 +2242,31 @@ export default function App(): React.JSX.Element {
             onSignUp={() => {
               setShowGuestSignupModal(false);
               setIsSignUp(true);
-              setActiveTab("login");
+              handleTabChange("login");
             }}
             onGoToGameTab={() => {
               setShowGuestSignupModal(false);
-              setActiveTab("game");
+              handleTabChange("game");
             }}
             onClose={() => setShowGuestSignupModal(false)}
           />
+        )}
+      </AnimatePresence>
+
+      {/* --- OFFLINE-HINWEIS-TOAST --- */}
+      <AnimatePresence>
+        {offlineNoticeToast && (
+          <motion.div
+            initial={{ opacity: 0, y: -30 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -30 }}
+            className="fixed top-16 left-1/2 -translate-x-1/2 z-[190] w-[92%] max-w-md bg-[#050b18]/95 border border-amber-400/70 px-4 py-3 rounded-xl shadow-[0_0_25px_rgba(245,158,11,0.4)] flex items-center justify-center gap-2.5 text-center"
+          >
+            <span className="text-lg">📡</span>
+            <span className="text-xs font-black text-amber-300 uppercase tracking-wider">
+              {offlineNoticeToast}
+            </span>
+          </motion.div>
         )}
       </AnimatePresence>
 
@@ -2179,6 +2399,16 @@ export default function App(): React.JSX.Element {
                   dbLeaderboard={dbLeaderboard.length > 0 ? dbLeaderboard : undefined}
                   dbSeasonLeaderboard={dbSeasonLeaderboard.length > 0 ? dbSeasonLeaderboard : undefined}
                   onPlayerClick={(id, listType) => {
+                    if (!isOnline) {
+                      showOfflineNotice(
+                        lang === "en"
+                          ? "Player profiles require an internet connection."
+                          : lang === "es"
+                          ? "Los perfiles de jugador requieren conexión a internet."
+                          : "Spielerprofile benötigen eine Internetverbindung."
+                      );
+                      return;
+                    }
                     setSelectedPublicUserId(id);
                     setSelectedPublicUserTab(listType === "season" ? "tournament" : "single");
                   }}
@@ -2913,7 +3143,7 @@ export default function App(): React.JSX.Element {
 
                   <button
                     type="submit"
-                    disabled={authLoading}
+                    disabled={authLoading || !isOnline}
                     className="w-full px-6 py-3.5 bg-primary text-primary-foreground rounded-xl font-black shadow-lg hover:scale-[1.02] active:scale-95 transition-all mt-2 disabled:opacity-50 disabled:hover:scale-100"
                   >
                     {authLoading ? t("login_processing") : (isSignUp ? t("login_btn_signup") : t("login_btn_signin"))}
@@ -2929,8 +3159,9 @@ export default function App(): React.JSX.Element {
                 <div className="flex flex-col gap-2.5 w-full">
                   <button
                     onClick={handleAppleLogin}
+                    disabled={!isOnline}
                     type="button"
-                    className="flex items-center justify-center gap-3 w-full px-6 py-3.5 bg-white text-black rounded-xl font-bold shadow-lg hover:scale-[1.02] active:scale-95 transition-all"
+                    className="flex items-center justify-center gap-3 w-full px-6 py-3.5 bg-white text-black rounded-xl font-bold shadow-lg hover:scale-[1.02] active:scale-95 transition-all disabled:opacity-50"
                   >
                     <svg className="w-5 h-5" viewBox="0 0 24 24" fill="currentColor">
                       <path d="M17.05 20.28c-.98.95-2.05.8-3.08.35-1.09-.46-2.09-.48-3.24 0-1.44.62-2.2.44-3.06-.35C2.79 15.25 3.51 7.59 9.05 7.31c1.35.07 2.29.74 3.08.8 1.18-.24 2.31-.93 3.57-.84 1.51.12 2.65.72 3.4 1.8-3.12 1.87-2.38 5.98.48 7.13-.57 1.5-1.31 2.99-2.54 4.09l.01-.01zM12.03 7.25c-.15-2.23 1.66-4.07 3.74-4.25.29 2.58-2.34 4.5-3.74 4.25z"/>
@@ -2940,8 +3171,9 @@ export default function App(): React.JSX.Element {
 
                   <button
                     onClick={handleGoogleLogin}
+                    disabled={!isOnline}
                     type="button"
-                    className="flex items-center justify-center gap-3 w-full px-6 py-3.5 bg-white text-black rounded-xl font-bold shadow-lg hover:scale-[1.02] active:scale-95 transition-all"
+                    className="flex items-center justify-center gap-3 w-full px-6 py-3.5 bg-white text-black rounded-xl font-bold shadow-lg hover:scale-[1.02] active:scale-95 transition-all disabled:opacity-50"
                   >
                     <svg className="w-5 h-5" viewBox="0 0 24 24">
                       <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v3.92h6.61c-.29 1.52-1.14 2.81-2.42 3.68v3.05h3.91c2.28-2.1 3.61-5.19 3.61-8.58z"/>
