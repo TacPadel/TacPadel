@@ -1429,7 +1429,11 @@ export const TRANSLATIONS = {
   pvp_game_equalized_badge: "⚖️ FAIRPLAY",
   pvp_game_caught_flash: "✓ BALL ABGEFANGEN! KONTER PLANEN",
   pvp_game_sync_error: "Synchronisation fehlgeschlagen. Bitte erneut versuchen.",
-
+  game_pvp_duels: "⚔️ PvP-Duelle",
+  game_pvp_locked_sub: "Ab 2.000 TacScore & Account",
+  pvp_banner_turns_one: "Du bist in 1 PvP-Duell am Zug!",
+  pvp_banner_turns_many: "Du bist in {count} PvP-Duellen am Zug!",
+  pvp_banner_open_btn: "Öffnen →",
   },
 
   en: {
@@ -2691,7 +2695,11 @@ export const TRANSLATIONS = {
   pvp_game_equalized_badge: "⚖️ FAIRPLAY",
   pvp_game_caught_flash: "✓ BALL CAUGHT! PLAN COUNTER",
   pvp_game_sync_error: "Sync failed. Please try again.",
-
+  game_pvp_duels: "⚔️ PvP Duels",
+  game_pvp_locked_sub: "Requires 2,000 TacScore & Account",
+  pvp_banner_turns_one: "It's your turn in 1 PvP duel!",
+  pvp_banner_turns_many: "It's your turn in {count} PvP duels!",
+  pvp_banner_open_btn: "Open →",
   },
 
   es: {
@@ -3953,6 +3961,12 @@ export const TRANSLATIONS = {
   pvp_game_equalized_badge: "⚖️ JUEGO LIMPIO",
   pvp_game_caught_flash: "✓ ¡BOLA ATRAPADA! PLANEA CONTRA",
   pvp_game_sync_error: "Error de sincronización. Inténtalo de nuevo.",
+  game_pvp_duels: "⚔️ Duelos PvP",
+  game_pvp_locked_sub: "Desde 2.000 TacScore y cuenta",
+  pvp_banner_turns_one: "¡Es tu turno en 1 duelo PvP!",
+  pvp_banner_turns_many: "¡Es tu turno en {count} duelos PvP!",
+  pvp_banner_open_btn: "Abrir →",
+
 
   },
 } as const;
