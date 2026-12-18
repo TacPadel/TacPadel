@@ -44,6 +44,18 @@ import GameTutorial from "./GameTutorial";
 import InGameShopModal from "./InGameShopModal";
 import ShareCardModal, { ShareCardPayload } from "./ShareCardModal";
 import RatingPromptModal, { shouldShowRatingPrompt } from "./RatingPromptModal";
+import PvpLobbyModal from "./PvpLobbyModal";
+import PvpGameScreen from "./PvpGameScreen";
+
+import { useOnlineStatus } from "../lib/useOnlineStatus";
+import { PVP_MIN_TACSCORE } from "../lib/pvpBalance";
+import type { PvpMatchRecord } from "../lib/pvpEngine";
+import {
+  countMyPendingPvpTurns,
+  fetchMyPvpMatches,
+  fetchPvpMatchById,
+  subscribeToMyPvpMatches,
+} from "../lib/pvpService";
 
 // --- IMPORTE ---
 import { AiProfile, AI_PROFILES } from "../engine/AiProfiles";
@@ -434,9 +446,22 @@ const getContinueFee = (tourId: string, currentRound: number) => {
   return null;
 };
 
-export default function GameScreen() {
+interface GameScreenProps {
+  initialPvpInviteCode?: string | null;
+  initialPvpMatchId?: string | null;
+  openPvpLobbyOnMount?: boolean;
+  onClearInitialPvp?: () => void;
+}
+
+export default function GameScreen({
+  initialPvpInviteCode = null,
+  initialPvpMatchId = null,
+  openPvpLobbyOnMount = false,
+  onClearInitialPvp,
+}: GameScreenProps = {}) {
   const { lang, t } = useTranslation();
   const { entitlements } = useEntitlements();
+  const isOnline = useOnlineStatus();
 
   // --- ZENTRALES TIMEOUT-MANAGEMENT (verhindert Ghost-Overlays & Phantom-Sounds) ---
   const pendingTimeoutsRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
@@ -483,6 +508,13 @@ export default function GameScreen() {
 
   const [isTourOpen, setIsTourOpen] = useState<boolean>(false);
   const [isShopOpen, setIsShopOpen] = useState<boolean>(false);
+
+  // --- PVP STATES ---
+  const [isPvpLobbyOpen, setIsPvpLobbyOpen] = useState<boolean>(false);
+  const [activePvpMatch, setActivePvpMatch] = useState<PvpMatchRecord | null>(null);
+  const [pendingPvpJoinCode, setPendingPvpJoinCode] = useState<string | null>(null);
+  const [pvpTurnCount, setPvpTurnCount] = useState<number>(0);
+  const [userAvatar, setUserAvatar] = useState<string | null>(null);
 
   // Share-Card & Store-Rating Modals
   const [sharePayload, setSharePayload] = useState<ShareCardPayload | null>(null);
@@ -609,6 +641,8 @@ export default function GameScreen() {
       isMenuOpen ||
       isTourOpen ||
       isShopOpen ||
+      isPvpLobbyOpen ||
+      Boolean(activePvpMatch) ||
       !isVisible ||
       showTutorial ||
       abandonWarning
@@ -619,7 +653,17 @@ export default function GameScreen() {
       matchSecondsRef.current += 1;
     }, 1000);
     return () => clearInterval(interval);
-  }, [gameOver, isMenuOpen, isTourOpen, isShopOpen, isVisible, showTutorial, abandonWarning]);
+  }, [
+    gameOver,
+    isMenuOpen,
+    isTourOpen,
+    isShopOpen,
+    isPvpLobbyOpen,
+    activePvpMatch,
+    isVisible,
+    showTutorial,
+    abandonWarning,
+  ]);
 
   const [staminaModeEnabled, setStaminaModeEnabled] = useState<boolean>(true);
   const [stamina, setStamina] = useState({
@@ -712,7 +756,7 @@ export default function GameScreen() {
           const { data, error } = await supabase
             .from("user_stats")
             .select(
-              "points, tac_points, team_name, partner_id, equipped_racket, equipped_shot, display_name"
+              "points, tac_points, team_name, partner_id, equipped_racket, equipped_shot, display_name, avatar_url"
             )
             .eq("id", session.user.id)
             .single();
@@ -736,6 +780,8 @@ export default function GameScreen() {
             else setPlayerName(defaultName);
 
             if (data.team_name) setUserTeamName(data.team_name);
+            setUserAvatar(data.avatar_url || session.user.user_metadata?.avatar_url || null);
+
             if (data.partner_id) {
               localStorage.setItem("tacpadel_partner_id", data.partner_id);
             }
@@ -751,6 +797,7 @@ export default function GameScreen() {
         } else {
           setUserId(null);
           userIdRef.current = null;
+          setUserAvatar(null);
           setPlayerName(t("guest_name"));
           setUserTeamName(`Team ${t("guest_name")}`);
           refreshLoadoutAndPartner("partner_rookie");
@@ -786,6 +833,65 @@ export default function GameScreen() {
     };
   }, []);
 
+  // Live-Zähler für "Du bist dran"-Badge im Game-Menü
+  useEffect(() => {
+    if (!userId || !isOnline || tacScore < PVP_MIN_TACSCORE) {
+      setPvpTurnCount(0);
+      return;
+    }
+
+    const refreshTurns = async () => {
+      try {
+        const list = await fetchMyPvpMatches(userId);
+        setPvpTurnCount(countMyPendingPvpTurns(list, userId));
+      } catch {}
+    };
+
+    refreshTurns();
+    const unsub = subscribeToMyPvpMatches(userId, refreshTurns);
+    return () => unsub();
+  }, [userId, isOnline, tacScore]);
+
+  // Öffnet PvP-Lobby oder direktes Match aus Deep-Link (?pvp=CODE), Banner oder Push
+  useEffect(() => {
+    if (initialPvpInviteCode) {
+      setPendingPvpJoinCode(initialPvpInviteCode);
+      setIsTourOpen(false);
+      setIsPvpLobbyOpen(true);
+      onClearInitialPvp?.();
+      return;
+    }
+
+    if (initialPvpMatchId && userId && isOnline) {
+      fetchPvpMatchById(initialPvpMatchId)
+        .then((found) => {
+          if (found) {
+            setActivePvpMatch(found);
+            setIsPvpLobbyOpen(false);
+            setIsTourOpen(false);
+          } else {
+            setIsPvpLobbyOpen(true);
+          }
+        })
+        .catch(() => setIsPvpLobbyOpen(true))
+        .finally(() => onClearInitialPvp?.());
+      return;
+    }
+
+    if (openPvpLobbyOnMount) {
+      setIsTourOpen(false);
+      setIsPvpLobbyOpen(true);
+      onClearInitialPvp?.();
+    }
+  }, [
+    initialPvpInviteCode,
+    initialPvpMatchId,
+    openPvpLobbyOnMount,
+    userId,
+    isOnline,
+    onClearInitialPvp,
+  ]);
+
   useEffect(() => {
     const handleVisibilityChange = () => setIsVisible(!document.hidden);
     document.addEventListener("visibilitychange", handleVisibilityChange);
@@ -807,14 +913,22 @@ export default function GameScreen() {
   useEffect(() => {
     if (bgmRef.current) {
       const isMusicEnabled = localStorage.getItem("tacpadel_music") !== "false";
-      if (!isMenuOpen && !gameOver && isMusicEnabled && isVisible && !showTutorial) {
+      if (
+        !isMenuOpen &&
+        !gameOver &&
+        isMusicEnabled &&
+        isVisible &&
+        !showTutorial &&
+        !isPvpLobbyOpen &&
+        !activePvpMatch
+      ) {
         bgmRef.current.play().catch((e) => console.log("Browser blockiert Autoplay:", e));
       } else {
         bgmRef.current.pause();
         if (gameOver) bgmRef.current.currentTime = 0;
       }
     }
-  }, [isMenuOpen, gameOver, isVisible, showTutorial]);
+  }, [isMenuOpen, gameOver, isVisible, showTutorial, isPvpLobbyOpen, activePvpMatch]);
 
   const totalPoints = playerScore + aiScore;
   const { serverId } = getServerInfo(totalPoints);
@@ -3536,6 +3650,21 @@ export default function GameScreen() {
     return <GameTutorial onComplete={handleTutorialComplete} />;
   }
 
+  // Early-Return für aktives PvP-Match (verhindert zwei parallele 3D-WebGL-Kontexte)
+  if (activePvpMatch && userId) {
+    return (
+      <PvpGameScreen
+        initialMatch={activePvpMatch}
+        userId={userId}
+        userName={playerName}
+        onExitToLobby={() => {
+          setActivePvpMatch(null);
+          setIsPvpLobbyOpen(true);
+        }}
+      />
+    );
+  }
+
   return (
     <div
       className="w-full flex-1 flex flex-col bg-[#050b18] rounded-2xl border border-slate-900 shadow-2xl select-none text-slate-200 relative overflow-hidden"
@@ -3596,7 +3725,7 @@ export default function GameScreen() {
       {/* HAUPTMENÜ OVERLAY                                   */}
       {/* =================================================== */}
       <AnimatePresence>
-        {isMenuOpen && !isTourOpen && (
+        {isMenuOpen && !isTourOpen && !isPvpLobbyOpen && (
           <div className="absolute inset-0 z-[200] bg-[#050b18] rounded-2xl overflow-hidden pointer-events-auto">
             <button
               onClick={() => setShowTutorial(true)}
@@ -3715,6 +3844,30 @@ export default function GameScreen() {
               >
                 {t("game_tour_events")}
               </button>
+
+              <button
+                onClick={() => setIsPvpLobbyOpen(true)}
+                className={`w-full ${
+                  isIpadScreen ? "max-w-md" : "max-w-sm"
+                } py-3 sm:py-3.5 relative bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white font-black text-sm tracking-widest uppercase rounded-xl shadow-[0_0_20px_rgba(6,182,212,0.4)] hover:scale-[1.02] active:scale-95 transition-all flex flex-col items-center justify-center gap-0.5`}
+              >
+                <div className="flex items-center gap-2">
+                  <span>{t("game_pvp_duels")}</span>
+                  {(!userId || tacScore < PVP_MIN_TACSCORE) && (
+                    <span className="text-xs opacity-80">🔒</span>
+                  )}
+                  {pvpTurnCount > 0 && (
+                    <span className="px-2 py-0.5 rounded-full bg-emerald-400 text-black text-[10px] font-black leading-none shadow-[0_0_10px_rgba(52,211,153,0.8)] animate-pulse">
+                      {pvpTurnCount}
+                    </span>
+                  )}
+                </div>
+                {(!userId || tacScore < PVP_MIN_TACSCORE) && (
+                  <span className="text-[9px] font-bold text-cyan-100/80 normal-case tracking-normal">
+                    {t("game_pvp_locked_sub")}
+                  </span>
+                )}
+              </button>
             </div>
           </div>
         )}
@@ -3731,6 +3884,34 @@ export default function GameScreen() {
             <TourScreen
               onClose={() => setIsTourOpen(false)}
               onStartMatch={attemptStartTournamentMatch}
+            />
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {isPvpLobbyOpen && (
+          <motion.div
+            initial={{ opacity: 0, y: 50 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 50 }}
+            className="absolute inset-0 z-[250] bg-[#02050a] rounded-2xl overflow-hidden pointer-events-auto"
+          >
+            <PvpLobbyModal
+              onClose={() => {
+                setIsPvpLobbyOpen(false);
+                setPendingPvpJoinCode(null);
+              }}
+              userId={userId}
+              userName={playerName}
+              userAvatar={userAvatar}
+              tacScore={tacScore}
+              initialJoinCode={pendingPvpJoinCode}
+              onOpenMatch={(openedMatch) => {
+                setPendingPvpJoinCode(null);
+                setIsPvpLobbyOpen(false);
+                setActivePvpMatch(openedMatch);
+              }}
             />
           </motion.div>
         )}
