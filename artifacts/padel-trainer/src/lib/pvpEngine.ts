@@ -1,0 +1,747 @@
+import type { TurnResult } from "../engine/GameLogic";
+import { getMatchFlightDurationMs, type MatchOutcome } from "./glassPhysics";
+import {
+  PVP_CRIT_CHANCES,
+  PVP_DEADLINE_OPTIONS,
+  PVP_INTERCEPT_RELOAD_GRACE_MS,
+  PVP_MAX_STAMINA,
+  PVP_STAMINA_CONFIG,
+  PVP_TIMER_CONFIG,
+  type PvpDeadlineHours,
+  type PvpShotQuality,
+  type PvpTargetScore,
+} from "./pvpBalance";
+
+export type PvpRole = "host" | "guest";
+export type PvpMatchMode = "friendly" | "open" | "ranked";
+export type PvpMatchStatus = "waiting" | "active" | "finished" | "abandoned";
+export type PvpTurnPhase = "planning" | "awaiting_intercept";
+export type PvpEndReason = "score" | "forfeit" | "timeout";
+
+export interface PvpSettings {
+  targetScore: PvpTargetScore;
+  deadlineHours: PvpDeadlineHours;
+  profiMode: boolean;
+  staminaEnabled: boolean;
+  equalizedGear: boolean;
+}
+
+/**
+ * Kanonischer Court-Zustand in Supabase:
+ * Jedes Team ist in SEINER EIGENEN lokalen Sicht ("left"-Hälfte) gespeichert.
+ * Beim Anzeigen für den jeweiligen Spieler wird nur der Gegner 180° gespiegelt.
+ */
+export interface PvpCourtState {
+  hostYou: string;
+  hostPartner: string;
+  guestYou: string;
+  guestPartner: string;
+  /** Wer den Ball aktuell hat bzw. zuletzt gespielt hat */
+  ballOwner: PvpRole;
+  /** Zone des Balls in der lokalen Perspektive von ballOwner */
+  ballZone: string;
+  /** Schlagtyp oder "PREPARE_SERVE" */
+  ballType: string;
+}
+
+export interface PvpStaminaState {
+  hostYou: number;
+  hostPartner: number;
+  guestYou: number;
+  guestPartner: number;
+}
+
+export interface PvpMovePayload {
+  turnNumber: number;
+  actorRole: PvpRole;
+  hitterSlot: "you" | "partner";
+  shot: string;
+  /** Alle Zonen in der Perspektive von actorRole */
+  fromZone: string;
+  targetZone: string;
+  actorYouRun: string;
+  actorPartnerRun: string;
+
+  quality: PvpShotQuality;
+  isCrit: boolean;
+  isPor3Crit: boolean;
+  turnResult: TurnResult;
+  outcome: MatchOutcome;
+  timerDurationMs: number;
+  flightDurationMs: number;
+
+  /** Feedback-Keys/Texte für Overlay */
+  title: string;
+  message: string;
+
+  /** Anti-Reload-Schutz: gesetzt sobald der Verteidiger "Ball annehmen" drückt oder Live startet */
+  interceptStartedAt?: string | null;
+  /** Optionales Emote nach Punktabschluss */
+  emoteId?: "vamos" | "nice_shot" | "glass_magic" | "gg" | null;
+  createdAt: string;
+}
+
+export interface PvpMatchRecord {
+  id: string;
+  invite_code: string;
+  mode: PvpMatchMode;
+  status: PvpMatchStatus;
+  host_id: string;
+  guest_id: string | null;
+  host_name: string;
+  guest_name: string | null;
+  host_avatar: string | null;
+  guest_avatar: string | null;
+  winner_role: PvpRole | null;
+  end_reason: PvpEndReason | null;
+  turn_owner: PvpRole;
+  turn_phase: PvpTurnPhase;
+  turn_number: number;
+  score_host: number;
+  score_guest: number;
+  serve_number: 1 | 2;
+  settings: PvpSettings;
+  court_state: PvpCourtState;
+  stamina_state: PvpStaminaState;
+  last_move: PvpMovePayload | null;
+  turn_deadline_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PvpStatsRecord {
+  user_id: string;
+  matches_played: number;
+  wins: number;
+  losses: number;
+  current_streak: number;
+  best_streak: number;
+  updated_at: string;
+}
+
+// ============================================================================
+// 1. KOORDINATEN-SPIEGELUNG (180°-DREHUNG FÜR BEIDE SPIELER VON UNTEN)
+// ============================================================================
+
+const MIRROR_COL_MAP: Record<string, string> = {
+  A: "E",
+  B: "D",
+  C: "C",
+  D: "B",
+  E: "A",
+};
+
+/** Spiegelt eine Zone um 180° (A<->E, B<->D, C<->C; Zeile 1..5 bleibt identisch) */
+export function mirrorZone(zone: string): string {
+  if (!zone || zone.length < 2) return zone || "C2";
+  const col = zone[0].toUpperCase();
+  const row = zone.slice(1);
+  return `${MIRROR_COL_MAP[col] || col}${row}`;
+}
+
+export function getOppositeRole(role: PvpRole): PvpRole {
+  return role === "host" ? "guest" : "host";
+}
+
+export function getViewerRole(match: PvpMatchRecord, userId: string | null): PvpRole | null {
+  if (!userId) return null;
+  if (match.host_id === userId) return "host";
+  if (match.guest_id === userId) return "guest";
+  return null;
+}
+
+export function getZoneDist(z1: string, z2: string): number {
+  if (!z1 || !z2) return 0;
+  const cols = ["A", "B", "C", "D", "E"];
+  const c1 = cols.indexOf(z1[0].toUpperCase());
+  const r1 = parseInt(z1[1], 10);
+  const c2 = cols.indexOf(z2[0].toUpperCase());
+  const r2 = parseInt(z2[1], 10);
+  if (c1 < 0 || c2 < 0 || isNaN(r1) || isNaN(r2)) return 0;
+  return Math.abs(c1 - c2) + Math.abs(r1 - r2);
+}
+
+/** Generiert lesbare Raum-Codes ohne verwechselbare Zeichen (z. B. TP-7K4M) */
+export function generatePvpInviteCode(): string {
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  let code = "";
+  for (let i = 0; i < 4; i++) {
+    code += alphabet[Math.floor(Math.random() * alphabet.length)];
+  }
+  return `TP-${code}`;
+}
+
+export function computeDeadlineIso(deadlineHours: PvpDeadlineHours): string {
+  const safeHours = PVP_DEADLINE_OPTIONS.includes(deadlineHours) ? deadlineHours : 24;
+  return new Date(Date.now() + safeHours * 60 * 60 * 1000).toISOString();
+}
+
+// ============================================================================
+// 2. TIEBREAK-AUFSCHLAGROTATION & STARTAUFSTELLUNG PRO PUNKT
+// ============================================================================
+
+export function getPvpServerInfo(totalPoints: number): {
+  serverRole: PvpRole;
+  serverSlot: "you" | "partner";
+  isRightCourt: boolean;
+} {
+  const isRightCourt = totalPoints % 2 === 0;
+  if (totalPoints === 0) {
+    return { serverRole: "host", serverSlot: "you", isRightCourt: true };
+  }
+
+  const block = Math.floor((totalPoints + 1) / 2) % 4;
+  switch (block) {
+    case 1:
+      return { serverRole: "guest", serverSlot: "you", isRightCourt };
+    case 2:
+      return { serverRole: "host", serverSlot: "partner", isRightCourt };
+    case 3:
+      return { serverRole: "guest", serverSlot: "partner", isRightCourt };
+    default:
+      return { serverRole: "host", serverSlot: "you", isRightCourt };
+  }
+}
+
+/** Erstellt die saubere Startaufstellung beider Teams (jeweils in lokaler Sicht) */
+export function buildInitialPointCourtState(totalPoints: number): PvpCourtState {
+  const { serverRole, serverSlot, isRightCourt } = getPvpServerInfo(totalPoints);
+
+  const serverYou =
+    serverSlot === "you" ? (isRightCourt ? "D1" : "B1") : "B4";
+  const serverPartner =
+    serverSlot === "partner" ? (isRightCourt ? "D1" : "B1") : "D4";
+
+  // Diagonaler Returner: Wenn Aufschläger von rechts (D1) schlägt, nimmt Gegner auf seiner rechten Seite (D1) an
+  const receiverYou = isRightCourt ? "B2" : "B1";
+  const receiverPartner = isRightCourt ? "D1" : "D2";
+
+  const ballZone = serverSlot === "you" ? serverYou : serverPartner;
+
+  if (serverRole === "host") {
+    return {
+      hostYou: serverYou,
+      hostPartner: serverPartner,
+      guestYou: receiverYou,
+      guestPartner: receiverPartner,
+      ballOwner: "host",
+      ballZone,
+      ballType: "PREPARE_SERVE",
+    };
+  }
+
+  return {
+    hostYou: receiverYou,
+    hostPartner: receiverPartner,
+    guestYou: serverYou,
+    guestPartner: serverPartner,
+    ballOwner: "guest",
+    ballZone,
+    ballType: "PREPARE_SERVE",
+  };
+}
+
+export function createInitialPvpStamina(): PvpStaminaState {
+  return {
+    hostYou: PVP_MAX_STAMINA,
+    hostPartner: PVP_MAX_STAMINA,
+    guestYou: PVP_MAX_STAMINA,
+    guestPartner: PVP_MAX_STAMINA,
+  };
+}
+
+// ============================================================================
+// 3. PROJEKTION FÜR SCENARIOCOURT3D (AUS SICHT DES AKTUELLEN SPIELERS)
+// ============================================================================
+
+export interface PvpViewerProjection {
+  myRole: PvpRole;
+  oppRole: PvpRole;
+  isMyTurn: boolean;
+  myScore: number;
+  oppScore: number;
+  myName: string;
+  oppName: string;
+  myAvatar: string | null;
+  oppAvatar: string | null;
+  /** Direkt kompatibel mit ScenarioCourt3D `positions` */
+  courtPositions: {
+    you: string;
+    partner: string;
+    opp1: string;
+    opp2: string;
+    ball: { side: "left" | "right"; zone: string; type: string };
+  };
+  stamina: {
+    you: number;
+    partner: number;
+    opp1: number;
+    opp2: number;
+  };
+  /** Eingehender Gegnerzug bereits in die Perspektive des aktuellen Spielers gespiegelt */
+  mirroredIncomingMove: {
+    hitterOppId: "opp1" | "opp2";
+    shot: string;
+    fromZoneRight: string;
+    targetZoneLeft: string;
+    opp1RunRight: string;
+    opp2RunRight: string;
+    quality: PvpShotQuality;
+    isCrit: boolean;
+    isPor3Crit: boolean;
+    turnResult: TurnResult;
+    outcome: MatchOutcome;
+    timerDurationMs: number;
+    flightDurationMs: number;
+    interceptStartedAt: string | null;
+    title: string;
+    message: string;
+  } | null;
+}
+
+export function projectMatchForViewer(
+  match: PvpMatchRecord,
+  myRole: PvpRole
+): PvpViewerProjection {
+  const oppRole = getOppositeRole(myRole);
+  const c = match.court_state;
+  const s = match.stamina_state;
+
+  const myYou = myRole === "host" ? c.hostYou : c.guestYou;
+  const myPartner = myRole === "host" ? c.hostPartner : c.guestPartner;
+  const oppYouRaw = myRole === "host" ? c.guestYou : c.hostYou;
+  const oppPartnerRaw = myRole === "host" ? c.guestPartner : c.hostPartner;
+
+  const ballIsMine = c.ballOwner === myRole;
+  const ballSide: "left" | "right" = ballIsMine ? "left" : "right";
+  const ballZone = ballIsMine ? c.ballZone : mirrorZone(c.ballZone);
+
+  const last = match.last_move;
+  const hasIncomingFromOpp = Boolean(last && last.actorRole === oppRole);
+
+  const mirroredIncomingMove =
+    hasIncomingFromOpp && last
+      ? {
+          hitterOppId: (last.hitterSlot === "you" ? "opp1" : "opp2") as "opp1" | "opp2",
+          shot: last.shot,
+          fromZoneRight: mirrorZone(last.fromZone),
+          targetZoneLeft: mirrorZone(last.targetZone),
+          opp1RunRight: mirrorZone(last.actorYouRun),
+          opp2RunRight: mirrorZone(last.actorPartnerRun),
+          quality: last.quality,
+          isCrit: last.isCrit,
+          isPor3Crit: last.isPor3Crit,
+          turnResult: last.turnResult,
+          outcome: last.outcome,
+          timerDurationMs: last.timerDurationMs,
+          flightDurationMs: last.flightDurationMs,
+          interceptStartedAt: last.interceptStartedAt || null,
+          title: last.title,
+          message: last.message,
+        }
+      : null;
+
+  return {
+    myRole,
+    oppRole,
+    isMyTurn: match.turn_owner === myRole && match.status === "active",
+    myScore: myRole === "host" ? match.score_host : match.score_guest,
+    oppScore: myRole === "host" ? match.score_guest : match.score_host,
+    myName: myRole === "host" ? match.host_name : match.guest_name || "Spieler 2",
+    oppName: myRole === "host" ? match.guest_name || "Warte auf Gegner..." : match.host_name,
+    myAvatar: myRole === "host" ? match.host_avatar : match.guest_avatar,
+    oppAvatar: myRole === "host" ? match.guest_avatar : match.host_avatar,
+    courtPositions: {
+      you: myYou,
+      partner: myPartner,
+      opp1: mirrorZone(oppYouRaw),
+      opp2: mirrorZone(oppPartnerRaw),
+      ball: {
+        side: ballSide,
+        zone: ballZone,
+        type: c.ballType || "DRIVE",
+      },
+    },
+    stamina: {
+      you: myRole === "host" ? s.hostYou : s.guestYou,
+      partner: myRole === "host" ? s.hostPartner : s.guestPartner,
+      opp1: myRole === "host" ? s.guestYou : s.hostYou,
+      opp2: myRole === "host" ? s.guestPartner : s.hostPartner,
+    },
+    mirroredIncomingMove,
+  };
+}
+
+// ============================================================================
+// 4. PVP-SCHLAGAUSWERTUNG (MINIMIERTER RPG-CRIT OHNE KÜNSTLICHE WINNER-SPERRE)
+// ============================================================================
+
+export interface EvaluatePvpShotInput {
+  shot: string;
+  fromZone: string;
+  targetZone: string;
+  /** Gegnerpositionen in der Perspektive des Angreifers (also bereits auf "right") */
+  opp1ZoneRight: string;
+  opp2ZoneRight: string;
+  isServeTurn: boolean;
+  isReturnTurn: boolean;
+  hitterSlot: "you" | "partner";
+  expectedSlot?: "you" | "partner";
+  hitterStamina: number;
+  defenderMinStamina: number;
+  staminaEnabled: boolean;
+  previousIncomingQuality?: PvpShotQuality | null;
+}
+
+export interface EvaluatePvpShotOutput {
+  quality: PvpShotQuality;
+  isCrit: boolean;
+  isPor3Crit: boolean;
+  turnResult: TurnResult;
+  outcome: MatchOutcome;
+  flightDurationMs: number;
+  timerDurationMs: number;
+  title: string;
+  message: string;
+}
+
+export function evaluatePvpShot(input: EvaluatePvpShotInput): EvaluatePvpShotOutput {
+  const s = (input.shot || "DRIVE").toUpperCase();
+  const hCol = (input.fromZone?.[0] || "B").toUpperCase();
+  const hRow = parseInt(input.fromZone?.[1] || "2", 10);
+  const tCol = (input.targetZone?.[0] || "C").toUpperCase();
+  const tRow = parseInt(input.targetZone?.[1] || "3", 10);
+
+  const o1Row = parseInt(input.opp1ZoneRight?.[1] || "2", 10);
+  const o2Row = parseInt(input.opp2ZoneRight?.[1] || "2", 10);
+  const oppsAtNet = o1Row >= 3 || o2Row >= 3;
+
+  const makeError = (
+    turnResult: TurnResult,
+    title: string,
+    message: string
+  ): EvaluatePvpShotOutput => ({
+    quality: "error",
+    isCrit: false,
+    isPor3Crit: false,
+    turnResult,
+    outcome: "error",
+    flightDurationMs: PVP_TIMER_CONFIG.errorAnimMs,
+    timerDurationMs: PVP_TIMER_CONFIG.errorAnimMs,
+    title,
+    message,
+  });
+
+  // 1. HARTE REGEL- & POSITIONSPRÜFUNG (wie im Singleplayer, 100 % nachvollziehbar)
+  if (input.isServeTurn) {
+    if (input.expectedSlot && input.hitterSlot !== input.expectedSlot) {
+      return makeError(
+        "error_wrong_zone",
+        "❌ FALSCHER AUFSCHLÄGER",
+        "Der Aufschlag muss vom regulären Aufschläger ausgeführt werden."
+      );
+    }
+    if (s !== "AUFSCHLAG") {
+      return makeError(
+        "error_out",
+        "❌ UNGÜLTIGER AUFSCHLAG",
+        "Ein Punkt muss mit einem regulären Aufschlag eröffnet werden."
+      );
+    }
+    const isHitRight = hCol === "D" || hCol === "E";
+    const isHitLeft = hCol === "A" || hCol === "B";
+    const isTargetRight = tCol === "D" || tCol === "E";
+    const isTargetLeft = tCol === "A" || tCol === "B";
+    const isDiagonal = (isHitRight && isTargetLeft) || (isHitLeft && isTargetRight);
+
+    if (!isDiagonal || (tRow !== 2 && tRow !== 3)) {
+      return makeError(
+        "error_out",
+        "❌ AUFSCHLAGFEHLER",
+        "Der Aufschlag muss diagonal im gegnerischen Aufschlagfeld (Reihe 2–3) landen."
+      );
+    }
+  } else if (input.isReturnTurn && input.expectedSlot && input.hitterSlot !== input.expectedSlot) {
+    return makeError(
+      "error_wrong_zone",
+      "❌ FALSCHER RETURNER",
+      "Den Aufschlag darf nur der diagonal gegenüberstehende Returner annehmen."
+    );
+  }
+
+  // Unmögliche Schläge aus falscher Zone -> direkter Ausführungsfehler
+  if (["VOLLEY", "BLOCK", "SMASH"].includes(s) && hRow <= 2) {
+    return makeError(
+      "error_net",
+      "❌ FALSCHE ZONE",
+      `${s} von der Grundlinie – der Ball bleibt im Netz hängen.`
+    );
+  }
+  if (s === "BAJADA" && hRow >= 4) {
+    return makeError(
+      "error_wall_direct",
+      "❌ ZU WEIT VORNE",
+      "Eine Bajada funktioniert nur aus dem Hinterfeld nach hohem Scheiben-Abpraller."
+    );
+  }
+
+  // 2. TAKTISCHE QUALITÄT BESTIMMEN
+  let quality: PvpShotQuality = "solid";
+  let isCrit = false;
+  let isPor3Crit = false;
+
+  const isExhausted = input.staminaEnabled && input.hitterStamina <= 0;
+  if (isExhausted && Math.random() < PVP_CRIT_CHANCES.exhaustedNetErrorChance) {
+    return makeError(
+      "error_net",
+      "❌ ERSCHÖPFT INS NETZ",
+      "Keine Ausdauer mehr – dem Schlag fehlte die Kraft über das Netz."
+    );
+  }
+
+  // Bewertung je Schlagtyp
+  switch (s) {
+    case "AUFSCHLAG":
+      quality = tRow === 3 && (tCol === "A" || tCol === "E") ? "strong" : "solid";
+      break;
+    case "LOB":
+      if (tRow >= 3) quality = "wobble";
+      else quality = oppsAtNet ? "strong" : "solid";
+      break;
+    case "CHIQUITA":
+      if (tRow <= 2) quality = "wobble";
+      else quality = oppsAtNet && tRow >= 4 ? "strong" : "solid";
+      break;
+    case "BANDEJA":
+      quality = tRow <= 2 ? "strong" : tRow >= 4 ? "wobble" : "solid";
+      break;
+    case "VIBORA":
+      quality = tRow <= 2 && tCol !== "C" ? "strong" : tRow >= 4 ? "wobble" : "solid";
+      break;
+    case "BAJADA":
+      quality = tRow <= 2 ? "strong" : "solid";
+      break;
+    case "VOLLEY":
+      quality = tRow <= 2 ? "strong" : tRow >= 4 && oppsAtNet ? "wobble" : "solid";
+      break;
+    case "SMASH":
+      if (hRow >= 3 && tRow <= 3) {
+        quality = "strong";
+      } else {
+        quality = "wobble";
+      }
+      break;
+    case "BLOCK":
+      quality = tRow >= 2 && tRow <= 4 ? "solid" : "wobble";
+      break;
+    default:
+      quality = tRow >= 4 && oppsAtNet ? "wobble" : "solid";
+      break;
+  }
+
+  // Erschöpfung drückt starke Schläge eine Stufe runter
+  if (isExhausted) {
+    if (quality === "strong") quality = "solid";
+    else if (quality === "solid") quality = "wobble";
+  }
+
+  // 3. MINIMIERTER RPG-CRIT-WÜRFEL (OHNE KÜNSTLICHE WINNER-SPERRE)
+  if (!isExhausted && quality === "strong") {
+    if (s === "SMASH" && hRow >= 3 && tRow <= 3) {
+      const por3Chance =
+        PVP_CRIT_CHANCES.smashPor3Base +
+        (input.previousIncomingQuality === "wobble" ? PVP_CRIT_CHANCES.smashPor3VsWobbleBonus : 0);
+
+      if (Math.random() < por3Chance) {
+        quality = "crit";
+        isCrit = true;
+        isPor3Crit = true;
+      }
+    } else if (["VIBORA", "BAJADA", "VOLLEY", "BANDEJA"].includes(s)) {
+      if (Math.random() < PVP_CRIT_CHANCES.offensiveCritBase) {
+        quality = "crit";
+        isCrit = true;
+      }
+    }
+  } else if (
+    !isExhausted &&
+    quality === "solid" &&
+    ["SMASH", "VIBORA"].includes(s) &&
+    Math.random() < PVP_CRIT_CHANCES.pressureWobbleChance
+  ) {
+    quality = "wobble";
+  }
+
+  // 4. FLUGBAHN & SYMBIOSE AUS TIMER + LAUFWEG BERECHNEN
+  // Por-3-Crit fliegt real als "winner" über die 3m-Wand; alle anderen bleiben "playable" & laufbar!
+  const outcome: MatchOutcome = isPor3Crit ? "winner" : "playable";
+
+  const physicsFlightMs = getMatchFlightDurationMs({
+    startSide: "left",
+    startZone: input.fromZone,
+    targetZone: input.targetZone,
+    shotType: s,
+    outcome,
+  });
+
+  let timerDurationMs: number;
+  if (isPor3Crit) {
+    timerDurationMs = Math.max(
+      2400,
+      Math.round(physicsFlightMs * PVP_TIMER_CONFIG.por3FlightFactor) +
+        PVP_TIMER_CONFIG.launchDelayMs
+    );
+  } else {
+    const mult = PVP_TIMER_CONFIG.qualityFlightMultiplier[quality === "error" ? "solid" : quality];
+    let rawTimer = Math.round(physicsFlightMs * mult) + PVP_TIMER_CONFIG.launchDelayMs;
+
+    // Härtefall Smash gegen Netzspieler: knapper Timer zwingt zum Lesen des Glas-Rebounds vorne
+    if (s === "SMASH" && oppsAtNet) {
+      rawTimer = Math.round(rawTimer * PVP_TIMER_CONFIG.smashVsNetMultiplier);
+    }
+
+    if (input.staminaEnabled && input.defenderMinStamina <= 0) {
+      rawTimer = Math.round(rawTimer * PVP_TIMER_CONFIG.exhaustedDefenderMultiplier);
+    }
+
+    timerDurationMs = Math.max(
+      PVP_TIMER_CONFIG.minPlayableMs,
+      Math.min(PVP_TIMER_CONFIG.maxPlayableMs, Math.max(rawTimer, physicsFlightMs + 650))
+    );
+  }
+
+  // Titel & TurnResult für UI-Feedback (durchlaufender Ball ohne künstliche Sperre)
+  let turnResult: TurnResult = "success";
+  let title = `✓ ${s}`;
+  let message = `${s} auf ${input.targetZone} – dein Gegner muss reagieren!`;
+
+  if (isPor3Crit) {
+    turnResult = "perfect";
+    title = "💥 CRIT POR 3 SMASH!";
+    message = "Perfekt getroffener Smash – der Ball fliegt hoch über die 3-Meter-Seitenwand!";
+  } else if (isCrit) {
+    turnResult = "success";
+    title = `⚡ CRIT ${s}!`;
+    message = `Scharfer kritischer ${s} – extrem wenig Reaktionszeit für den Gegner!`;
+  } else if (quality === "strong") {
+    turnResult = "success";
+    title = `⭐ STARKER ${s}`;
+    message = `Druckvoller ${s} auf ${input.targetZone} – der Gegner steht unter Druck.`;
+  } else if (quality === "wobble") {
+    turnResult = "recovery";
+    title = `⚠️ WACKLER (${s})`;
+    message = `Unpräziser ${s} – dein Gegner bekommt viel Zeit für den Konter.`;
+  }
+
+  return {
+    quality,
+    isCrit,
+    isPor3Crit,
+    turnResult,
+    outcome,
+    flightDurationMs: physicsFlightMs,
+    timerDurationMs,
+    title,
+    message,
+  };
+}
+
+// ============================================================================
+// 5. AUSDAUER-UPDATE & ANTI-RELOAD-SCHUTZ
+// ============================================================================
+
+export function evalPvpRunTactics(shot: string, runZone: string, oppsAtNet: boolean): number {
+  if (!shot || !runZone) return 0;
+  const r = parseInt(runZone[1], 10);
+  const s = shot.toUpperCase();
+  if (["LOB", "CHIQUITA", "AUFSCHLAG", "SMASH", "VOLLEY", "BANDEJA", "VIBORA", "BLOCK"].includes(s)) {
+    return r >= 3 ? PVP_STAMINA_CONFIG.tacticalRunRegen : 0;
+  }
+  if (s === "BAJADA") {
+    return oppsAtNet ? (r <= 2 ? PVP_STAMINA_CONFIG.tacticalRunRegen : 0) : r >= 3 ? PVP_STAMINA_CONFIG.tacticalRunRegen : 0;
+  }
+  if (s === "DRIVE") {
+    return r <= 2 ? PVP_STAMINA_CONFIG.tacticalRunRegen : 0;
+  }
+  return 0;
+}
+
+export function applyTeamStaminaForTurn(params: {
+  currentStamina: PvpStaminaState;
+  role: PvpRole;
+  hitterSlot: "you" | "partner";
+  shot: string;
+  youFrom: string;
+  youTo: string;
+  partnerFrom: string;
+  partnerTo: string;
+  oppsAtNet: boolean;
+  receivedCrit: boolean;
+}): PvpStaminaState {
+  const next = { ...params.currentStamina };
+  const youKey = params.role === "host" ? "hostYou" : "guestYou";
+  const partnerKey = params.role === "host" ? "hostPartner" : "guestPartner";
+
+  const youDist = getZoneDist(params.youFrom, params.youTo);
+  const partnerDist = getZoneDist(params.partnerFrom, params.partnerTo);
+
+  const youRegen = evalPvpRunTactics(params.shot, params.youTo, params.oppsAtNet);
+  const partnerRegen = evalPvpRunTactics(params.shot, params.partnerTo, params.oppsAtNet);
+
+  const shotCost =
+    PVP_STAMINA_CONFIG.shotBaseCost +
+    (params.receivedCrit ? PVP_STAMINA_CONFIG.receiveCritExtraCost : 0);
+
+  next[youKey] = Math.max(
+    0,
+    Math.min(
+      PVP_MAX_STAMINA,
+      Number(
+        (next[youKey] - youDist + youRegen - (params.hitterSlot === "you" ? shotCost : 0)).toFixed(1)
+      )
+    )
+  );
+
+  next[partnerKey] = Math.max(
+    0,
+    Math.min(
+      PVP_MAX_STAMINA,
+      Number(
+        (
+          next[partnerKey] -
+          partnerDist +
+          partnerRegen -
+          (params.hitterSlot === "partner" ? shotCost : 0)
+        ).toFixed(1)
+      )
+    )
+  );
+
+  return next;
+}
+
+export function applyPointEndStaminaRegen(stamina: PvpStaminaState): PvpStaminaState {
+  const regen = PVP_STAMINA_CONFIG.pointRegen;
+  const clamp = (v: number) => Math.min(PVP_MAX_STAMINA, Number((v + regen).toFixed(1)));
+  return {
+    hostYou: clamp(stamina.hostYou),
+    hostPartner: clamp(stamina.hostPartner),
+    guestYou: clamp(stamina.guestYou),
+    guestPartner: clamp(stamina.guestPartner),
+  };
+}
+
+/** Anti-Reload-Check: true, wenn der Verteidiger die App mitten im Ballflug zugemacht hat */
+export function isInterceptExpired(
+  interceptStartedAt?: string | null,
+  timerDurationMs: number = 5000
+): boolean {
+  if (!interceptStartedAt) return false;
+  const started = new Date(interceptStartedAt).getTime();
+  if (isNaN(started)) return false;
+  return Date.now() - started > timerDurationMs + PVP_INTERCEPT_RELOAD_GRACE_MS;
+}
+
+export function isMatchWon(scoreA: number, scoreB: number, targetScore: number): boolean {
+  return scoreA >= targetScore && scoreA - scoreB >= 2;
+}
