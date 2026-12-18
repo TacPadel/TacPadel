@@ -80,8 +80,8 @@ export interface PvpEmoteDef {
 }
 
 export const PVP_EMOTES: readonly PvpEmoteDef[] = [
-  { id: "vamos", icon: , de: "Vamos!", en: "Vamos!", es: "¡Vamos!" },
-  { id: "nice_shot", icon: , de: "Starker Ball!", en: "Great shot!", es: "¡Buena bola!" },
-  { id: "glass_magic", icon: , de: "Was ein Glasball!", en: "What a glass ball!", es: "¡Vaya cristal!" },
-  { id: "gg", icon: , de: "Starkes Match!", en: "GG!", es: "¡Buen partido!" },
+  { id: "vamos", icon: "\u{1F525}", de: "Vamos!", en: "Vamos!", es: "¡Vamos!" },
+  { id: "nice_shot", icon: "\u{1F44F}", de: "Starker Ball!", en: "Great shot!", es: "¡Buena bola!" },
+  { id: "glass_magic", icon: "\u{1FA9F}", de: "Was ein Glasball!", en: "What a glass ball!", es: "¡Vaya cristal!" },
+  { id: "gg", icon: "\u{1F91D}", de: "Starkes Match!", en: "GG!", es: "¡Buen partido!" },
 ] as const;
