@@ -14,6 +14,12 @@ import { useAuth } from './lib/AuthContext';
 import { supabase } from './lib/supabase';
 import { useProgress, Level } from './lib/useProgress';
 import { useOnlineStatus } from './lib/useOnlineStatus';
+import { PVP_MIN_TACSCORE } from "./lib/pvpBalance";
+import {
+  countMyPendingPvpTurns,
+  fetchMyPvpMatches,
+  subscribeToMyPvpMatches,
+} from "./lib/pvpService";
 import { Capacitor } from '@capacitor/core';
 import { App as CapacitorApp } from '@capacitor/app';
 import { Browser } from '@capacitor/browser';
@@ -587,6 +593,18 @@ export default function App(): React.JSX.Element {
   const [pbLimitToast, setPbLimitToast] = useState<string | null>(null);
   const [showGuestMigratedToast, setShowGuestMigratedToast] = useState(false);
 
+  // PvP Deep-Link (?pvp=CODE), Push-Match-Sprung & globales "Du bist dran"-Banner
+  const [pendingPvpCode, setPendingPvpCode] = useState<string | null>(null);
+  const [pendingPvpMatchId, setPendingPvpMatchId] = useState<string | null>(null);
+  const [openPvpLobbyRequested, setOpenPvpLobbyRequested] = useState<boolean>(false);
+  const [pvpPendingTurns, setPvpPendingTurns] = useState<number>(0);
+
+  const handleClearInitialPvp = useCallback(() => {
+    setPendingPvpCode(null);
+    setPendingPvpMatchId(null);
+    setOpenPvpLobbyRequested(false);
+  }, []);
+
   useEffect(() => {
     localStorage.setItem("tacpadel_activeTab", activeTab);
   }, [activeTab]);
@@ -679,6 +697,38 @@ export default function App(): React.JSX.Element {
 
   const { points: totalPoints, addPoints } = usePoints();
   const { user, signOut } = useAuth();
+
+  // Hört global auf Push-Klicks (öffnet direkt das entsprechende PvP-Match)
+  useEffect(() => {
+    const handlePushOpen = (e: Event) => {
+      const matchId = (e as CustomEvent)?.detail?.matchId;
+      if (typeof matchId === "string" && matchId) {
+        setPendingPvpMatchId(matchId);
+        setActiveTab("game");
+      }
+    };
+    window.addEventListener("tacpadel-open-pvp-match", handlePushOpen);
+    return () => window.removeEventListener("tacpadel-open-pvp-match", handlePushOpen);
+  }, []);
+
+  // Globales Realtime-Abo für offene PvP-Züge (zeigt Banner, wenn man außerhalb des Game-Tabs ist)
+  useEffect(() => {
+    if (!user?.id || !isOnline || totalPoints < PVP_MIN_TACSCORE) {
+      setPvpPendingTurns(0);
+      return;
+    }
+
+    const syncPendingTurns = async () => {
+      try {
+        const list = await fetchMyPvpMatches(user.id);
+        setPvpPendingTurns(countMyPendingPvpTurns(list, user.id));
+      } catch {}
+    };
+
+    syncPendingTurns();
+    const unsub = subscribeToMyPvpMatches(user.id, syncPendingTurns);
+    return () => unsub();
+  }, [user?.id, isOnline, totalPoints]);
 
   const [dbProfile, setDbProfile] = useState<{ display_name?: string, avatar_url?: string, tac_points?: number } | null>(() => {
     try {
@@ -1059,9 +1109,18 @@ export default function App(): React.JSX.Element {
     return true;
   };
 
-  // Prüft beim App-Start sofort auf ?play=<code>, ?replay=... oder ?scenario=ID
+  // Prüft beim App-Start sofort auf ?pvp=CODE, ?play=<code>, ?replay=... oder ?scenario=ID
   useEffect(() => {
     const urlParams = new URLSearchParams(window.location.search);
+
+    const pvpCode = urlParams.get("pvp");
+    if (pvpCode) {
+      setPendingPvpCode(pvpCode.trim().toUpperCase());
+      setActiveTab("game");
+      setHasRestored(true);
+      window.history.replaceState({}, "", window.location.pathname);
+      return;
+    }
 
     const playCode = urlParams.get("play");
     if (playCode && navigator.onLine) {
@@ -1422,6 +1481,18 @@ export default function App(): React.JSX.Element {
     const isNativeApp = Capacitor.isNativePlatform();
 
     const handleDeepLink = async (url: string) => {
+      // PvP-Einladungs-Deep-Link (?pvp=TP-XXXX)
+      if (url.includes('pvp=')) {
+        const queryPart = url.includes('?') ? url.split('?')[1].split('#')[0] : '';
+        const pvpCode = new URLSearchParams(queryPart).get('pvp');
+        if (pvpCode) {
+          setPendingPvpCode(pvpCode.trim().toUpperCase());
+          setActiveTab("game");
+          setHasRestored(true);
+          return;
+        }
+      }
+
       // Kurzer 3D-Replay Challenge Deep-Link (?play=<code>)
       if (url.includes('play=')) {
         const queryPart = url.includes('?') ? url.split('?')[1].split('#')[0] : '';
@@ -2014,6 +2085,10 @@ export default function App(): React.JSX.Element {
     localStorage.clear();
     sessionStorage.clear();
     clearActiveSession();
+    setPendingPvpCode(null);
+    setPendingPvpMatchId(null);
+    setOpenPvpLobbyRequested(false);
+    setPvpPendingTurns(0);
     setIsCrashCourse(false);
     setIsWeaknessMode(false);
     setWeaknessScenarios([]);
@@ -2146,6 +2221,39 @@ export default function App(): React.JSX.Element {
                 : "Online-Features pausiert"}
             </span>
           </div>
+        </motion.div>
+      )}
+    </AnimatePresence>
+
+    {/* PVP "DU BIST DRAN" BANNER (Wenn man nicht im Game-Tab ist) */}
+    <AnimatePresence>
+      {isOnline && pvpPendingTurns > 0 && activeTab !== "game" && (
+        <motion.div
+          initial={{ opacity: 0, y: -12 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -12 }}
+          className="w-full max-w-4xl px-3 pt-2 z-20 shrink-0"
+        >
+          <button
+            onClick={() => {
+              setOpenPvpLobbyRequested(true);
+              handleTabChange("game");
+            }}
+            className="w-full bg-cyan-950/85 hover:bg-cyan-900/90 border border-cyan-400/60 backdrop-blur-md rounded-xl px-3.5 py-2 flex items-center justify-between gap-2 shadow-[0_0_20px_rgba(6,182,212,0.25)] transition-all active:scale-[0.99]"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping shrink-0" />
+              <span className="text-[10px] sm:text-xs font-black uppercase tracking-wider text-cyan-100 truncate">
+                ⚔️{" "}
+                {pvpPendingTurns === 1
+                  ? t("pvp_banner_turns_one")
+                  : t("pvp_banner_turns_many").replace("{count}", String(pvpPendingTurns))}
+              </span>
+            </div>
+            <span className="text-[10px] font-black uppercase tracking-widest text-emerald-300 shrink-0">
+              {t("pvp_banner_open_btn")}
+            </span>
+          </button>
         </motion.div>
       )}
     </AnimatePresence>
@@ -3228,7 +3336,12 @@ export default function App(): React.JSX.Element {
                 transition={{ duration: 0.18 }}
                 className="flex flex-col gap-4"
               >
-                <GameScreen />
+                <GameScreen
+                  initialPvpInviteCode={pendingPvpCode}
+                  initialPvpMatchId={pendingPvpMatchId}
+                  openPvpLobbyOnMount={openPvpLobbyRequested}
+                  onClearInitialPvp={handleClearInitialPvp}
+                />
               </motion.div>
             )}
 
