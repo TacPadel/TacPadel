@@ -546,13 +546,22 @@ export default function PvpGameScreen({
 
       lastTurnNumberRef.current = updated.turn_number;
 
-      // Neuer Zug kam rein, während wir aktiv im Screen sind -> nahtloses Live-Match!
+      // Neuer Zug kam rein: Live-Start NUR, wenn der Spieler das Fenster wirklich im Fokus hat (Variante A)
       if (updated.turn_owner === role) {
         if (updated.turn_phase === "awaiting_intercept") {
-          if (localPhaseRef.current === "waiting_opponent") {
+          const isActivelyViewing =
+            typeof document !== "undefined" && !document.hidden && document.hasFocus();
+
+          if (localPhaseRef.current === "waiting_opponent" && isActivelyViewing) {
             setLocalPhase("live_countdown");
             scheduleTimeout(() => {
-              launchInterceptSequence(updated);
+              const stillViewing =
+                typeof document !== "undefined" && !document.hidden && document.hasFocus();
+              if (stillViewing) {
+                launchInterceptSequence(updated);
+              } else {
+                setLocalPhase("ready_to_accept");
+              }
             }, 1300);
           } else if (localPhaseRef.current !== "timer_running") {
             setLocalPhase("ready_to_accept");
@@ -1582,6 +1591,7 @@ export default function PvpGameScreen({
                 : incoming?.timerDurationMs || 5000
             }
             validInterceptZones={postGlassZones}
+            disableOpponentAutoMove={true}
             onBallIntercepted={handleBallIntercepted}
             onGlassHit={handleGlassHit}
             onZoneClick={(id) => {
