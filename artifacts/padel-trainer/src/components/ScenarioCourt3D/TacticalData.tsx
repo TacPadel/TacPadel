@@ -1379,12 +1379,13 @@ export default function TacticalData(
     props.onExitedCourtChange?.(nextExit);
   }, [activeMatchSim, props.ballFlightMetaRef, props.onExitedCourtChange]);
 
-  // --- 3. GEGNER: Laufen dem Ball entgegen (ab > 3000 TS echtes Padel-Lesen: Volley & Scheibe) ---
+  // --- 3. GEGNER: Laufen dem Ball entgegen (im PvP über disableOpponentAutoMove deaktiviert) ---
   const hasExactOpponents =
     props.positions.opp1.startsWith("EXACT_") || props.positions.opp2.startsWith("EXACT_");
 
   const isPlayerShotInFlight = Boolean(
-    !hasExactOpponents &&
+    !props.disableOpponentAutoMove &&
+      !hasExactOpponents &&
       !props.isAiActive &&
       props.hasSubmitted &&
       props.selectedZone &&
@@ -1393,7 +1394,8 @@ export default function TacticalData(
   );
 
   const isAiPreparingReturn = Boolean(
-    !hasExactOpponents &&
+    !props.disableOpponentAutoMove &&
+      !hasExactOpponents &&
       props.phase === "ai_prepare" &&
       props.positions.ball.side === "right" &&
       props.positions.ball.type !== "PREPARE_SERVE" &&
