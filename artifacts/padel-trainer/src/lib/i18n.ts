@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 
 export type AppLanguage = "de" | "en" | "es";
 
@@ -3985,9 +3985,12 @@ export function useTranslation() {
     return () => window.removeEventListener("tacpadel-lang-change", handleLangChange);
   }, []);
 
-  const t = (key: TranslationKey): string => {
-    return TRANSLATIONS[lang]?.[key] || TRANSLATIONS.de[key] || key;
-  };
+  const t = useCallback(
+    (key: TranslationKey): string => {
+      return TRANSLATIONS[lang]?.[key] || TRANSLATIONS.de[key] || key;
+    },
+    [lang]
+  );
 
   return { lang, setLang: setAppLanguage, t };
 }

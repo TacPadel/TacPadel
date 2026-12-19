@@ -8,7 +8,6 @@ import { SHOT_TYPES, type Command, type TurnResult } from "../engine/GameLogic";
 import { AI_PROFILES, type AiProfile } from "../engine/AiProfiles";
 import {
   calculateMatchTrajectory,
-  getPostGlassInterceptZones,
   resolveMatchIntercept,
 } from "../lib/glassPhysics";
 import { soundManager } from "../lib/SoundManager";
@@ -80,6 +79,10 @@ type BallInterceptPayload = {
   interceptZone: string;
 };
 
+type OnlinePresenceMap = Map<string, OnlinePlayerPresence>;
+type TimeoutHandle = ReturnType<typeof setTimeout>;
+type TimeoutSet = Set<TimeoutHandle>;
+
 const LETTERS = ["A", "B", "C", "D", "E"];
 
 function zoneToCourtXZ(side: "left" | "right", zoneId: string): { x: number; z: number } {
@@ -149,6 +152,9 @@ export default function PvpGameScreen({
   onExitToLobby,
 }: PvpGameScreenProps) {
   const { lang, t } = useTranslation();
+  const tRef = useRef(t);
+  tRef.current = t;
+
   const { entitlements } = useEntitlements();
 
   const [match, setMatch] = useState<PvpMatchRecord>(initialMatch);
@@ -164,9 +170,7 @@ export default function PvpGameScreen({
   const activeLoadout = useMemo(() => calculateLoadoutStats(), []);
   const showNameTags = useMemo(() => localStorage.getItem("tacpadel_show_nametags") !== "false", []);
 
-  const [onlineMap, setOnlineMap] = useState(
-  () => new Map<string, OnlinePlayerPresence>()
-);
+  const [onlineMap, setOnlineMap] = useState<OnlinePresenceMap>(() => new Map());
   const [localPhase, setLocalPhase] = useState<LocalPvpPhase>(() => {
     if (initialMatch.status === "waiting") return "waiting_guest";
     if (initialMatch.status === "finished" || initialMatch.status === "abandoned") return "match_over";
@@ -225,8 +229,8 @@ export default function PvpGameScreen({
 
   // Flash-Banner
   const [flashMsg, setFlashMsg] = useState<{ text: string; color: string } | null>(null);
-  const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pendingTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+  const flashTimerRef = useRef<TimeoutHandle | null>(null);
+  const pendingTimersRef = useRef<TimeoutSet>(new Set());
 
   const scheduleTimeout = useCallback((fn: () => void, ms: number) => {
     const id = setTimeout(() => {
@@ -345,6 +349,7 @@ export default function PvpGameScreen({
   // Startet den Live-Ballflug + Anti-Reload-Lock in Supabase
   const launchInterceptSequence = useCallback(
     async (currentMatch: PvpMatchRecord) => {
+      const tr = tRef.current;
       const role = getViewerRole(currentMatch, userId) || "host";
       const proj = projectMatchForViewer(currentMatch, role);
       const incoming = proj.mirroredIncomingMove;
@@ -361,15 +366,15 @@ export default function PvpGameScreen({
           });
           setMatch(updated);
           setPointOverlay({
-            title: t("pvp_game_reload_expired_title"),
-            message: t("pvp_game_reload_expired_desc").replace("{name}", proj.oppName),
+            title: tr("pvp_game_reload_expired_title"),
+            message: tr("pvp_game_reload_expired_desc").replace("{name}", proj.oppName),
             isSecondServe: false,
             didIWinPoint: false,
             nextMatch: updated,
           });
           setLocalPhase("point_overlay");
         } catch {
-          setSyncError(t("pvp_game_sync_error"));
+          setSyncError(tr("pvp_game_sync_error"));
         } finally {
           setIsSyncing(false);
         }
@@ -382,7 +387,7 @@ export default function PvpGameScreen({
         const lockedMatch = await markPvpInterceptStarted(currentMatch);
         setMatch(lockedMatch);
       } catch {
-        setSyncError(t("pvp_game_sync_error"));
+        setSyncError(tr("pvp_game_sync_error"));
         setIsSyncing(false);
         return;
       }
@@ -476,7 +481,7 @@ export default function PvpGameScreen({
 
       setLocalPhase("timer_running");
     },
-    [userId, t, showFlash]
+    [userId, showFlash]
   );
 
   // Anti-Reload-Sofortprüfung beim Öffnen eines Matches in `ready_to_accept`

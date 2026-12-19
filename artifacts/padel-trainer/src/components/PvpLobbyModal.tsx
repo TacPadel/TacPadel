@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { motion } from "framer-motion";
 import { useTranslation } from "../lib/i18n";
 import { useOnlineStatus } from "../lib/useOnlineStatus";
@@ -42,6 +42,7 @@ interface PvpLobbyModalProps {
 }
 
 type LobbyTab = "matches" | "create" | "join";
+type OnlinePresenceMap = Map<string, OnlinePlayerPresence>;
 
 export default function PvpLobbyModal({
   onClose,
@@ -59,9 +60,7 @@ export default function PvpLobbyModal({
   const [myMatches, setMyMatches] = useState<PvpMatchRecord[]>([]);
   const [openMatches, setOpenMatches] = useState<PvpMatchRecord[]>([]);
   const [pvpStats, setPvpStats] = useState<PvpStatsRecord | null>(null);
-  const [onlineMap, setOnlineMap] = useState(
-  () => new Map<string, OnlinePlayerPresence>()
-);
+  const [onlineMap, setOnlineMap] = useState<OnlinePresenceMap>(() => new Map());
 
   const [loading, setLoading] = useState<boolean>(false);
   const [busyActionId, setBusyActionId] = useState<string | null>(null);
@@ -88,32 +87,34 @@ export default function PvpLobbyModal({
     return () => clearInterval(interval);
   }, []);
 
-  const translateError = useCallback(
-    (err: unknown): string => {
-      if (err instanceof PvpServiceError) {
-        switch (err.code) {
-          case "AUTH_REQUIRED":
-            return t("pvp_err_auth");
-          case "OFFLINE":
-            return t("pvp_err_offline");
-          case "MIN_TACSCORE_2000":
-            return t("pvp_err_min_score");
-          case "MAX_ACTIVE_MATCHES":
-            return t("pvp_err_max_matches");
-          case "MATCH_NOT_FOUND":
-            return t("pvp_err_not_found");
-          case "MATCH_ALREADY_FULL":
-            return t("pvp_err_full");
-          case "CANNOT_JOIN_OWN_MATCH":
-            return t("pvp_err_own");
-          default:
-            return t("pvp_err_unknown");
-        }
+  // Stabile Ref für t verhindert Endlos-Re-Fetches bei wechselnder Funktions-Referenz
+  const tRef = useRef(t);
+  tRef.current = t;
+
+  const translateError = useCallback((err: unknown): string => {
+    const tr = tRef.current;
+    if (err instanceof PvpServiceError) {
+      switch (err.code) {
+        case "AUTH_REQUIRED":
+          return tr("pvp_err_auth");
+        case "OFFLINE":
+          return tr("pvp_err_offline");
+        case "MIN_TACSCORE_2000":
+          return tr("pvp_err_min_score");
+        case "MAX_ACTIVE_MATCHES":
+          return tr("pvp_err_max_matches");
+        case "MATCH_NOT_FOUND":
+          return tr("pvp_err_not_found");
+        case "MATCH_ALREADY_FULL":
+          return tr("pvp_err_full");
+        case "CANNOT_JOIN_OWN_MATCH":
+          return tr("pvp_err_own");
+        default:
+          return tr("pvp_err_unknown");
       }
-      return t("pvp_err_unknown");
-    },
-    [t]
-  );
+    }
+    return tr("pvp_err_unknown");
+  }, []);
 
   const isEligible = Boolean(userId && tacScore >= PVP_MIN_TACSCORE);
 
@@ -137,6 +138,9 @@ export default function PvpLobbyModal({
     }
   }, [userId, isOnline, tacScore, openFilter, translateError]);
 
+  const loadLobbyDataRef = useRef(loadLobbyData);
+  loadLobbyDataRef.current = loadLobbyData;
+
   useEffect(() => {
     loadLobbyData();
   }, [loadLobbyData]);
@@ -146,7 +150,7 @@ export default function PvpLobbyModal({
     if (!userId || !isOnline || tacScore < PVP_MIN_TACSCORE) return;
 
     const unsubMatches = subscribeToMyPvpMatches(userId, () => {
-      loadLobbyData();
+      loadLobbyDataRef.current();
     });
 
     const presence = subscribeToPvpPresence({
@@ -160,7 +164,7 @@ export default function PvpLobbyModal({
       unsubMatches();
       presence.unsubscribe();
     };
-  }, [userId, userName, isOnline, tacScore, loadLobbyData]);
+  }, [userId, userName, isOnline, tacScore]);
 
   // Gruppierung der eigenen Matches
   const {
@@ -749,7 +753,9 @@ export default function PvpLobbyModal({
                             : "bg-slate-900/70 border-slate-800 text-slate-400 hover:text-white"
                         }`}
                       >
-                        {modeOpt === "friendly" ? `🤝 ${t("pvp_mode_friendly")}` : `🌍 ${t("pvp_mode_open")}`}
+                        {modeOpt === "friendly"
+                          ? `🤝 ${t("pvp_mode_friendly")}`
+                          : `🌍 ${t("pvp_mode_open")}`}
                       </button>
                     ))}
                   </div>
