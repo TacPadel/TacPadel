@@ -82,6 +82,7 @@ type BallInterceptPayload = {
 type OnlinePresenceMap = Map<string, OnlinePlayerPresence>;
 type TimeoutHandle = ReturnType<typeof setTimeout>;
 type TimeoutSet = Set<TimeoutHandle>;
+type OppZonePair = { opp1: string; opp2: string };
 
 const LETTERS = ["A", "B", "C", "D", "E"];
 
@@ -165,6 +166,31 @@ export default function PvpGameScreen({
   const projection = useMemo(() => projectMatchForViewer(match, myRole), [match, myRole]);
   const projectionRef = useRef(projection);
   projectionRef.current = projection;
+
+  // Merkt sich die letzten echten Gegner-Positionen vor dem Gegner-Abschlag,
+  // damit der Gegner nicht schon während live_countdown / ready_to_accept ans Netz vorläuft
+  const preIncomingOppPosRef = useRef<OppZonePair | null>(
+    initialMatch.turn_owner !== myRole
+      ? {
+          opp1: projection.courtPositions.opp1,
+          opp2: projection.courtPositions.opp2,
+        }
+      : null
+  );
+
+  useEffect(() => {
+    if (match.turn_owner !== myRole) {
+      preIncomingOppPosRef.current = {
+        opp1: projection.courtPositions.opp1,
+        opp2: projection.courtPositions.opp2,
+      };
+    }
+  }, [
+    match.turn_owner,
+    myRole,
+    projection.courtPositions.opp1,
+    projection.courtPositions.opp2,
+  ]);
 
   const partnerName = useMemo(() => resolvePartnerDisplayName(), []);
   const activeLoadout = useMemo(() => calculateLoadoutStats(), []);
@@ -1051,6 +1077,12 @@ export default function PvpGameScreen({
         setAttackAnim(null);
         setLastBallContactType(null);
         setSentEmoteId(null);
+        setCommands({
+          you: { run: null, shot: null, target: null },
+          partner: { run: null, shot: null, target: null },
+        });
+
+        const latest = matchRef.current;
 
         if (isFirstServeFault) {
           setPointOverlay({
@@ -1058,7 +1090,7 @@ export default function PvpGameScreen({
             message: evalRes.message,
             isSecondServe: true,
             didIWinPoint: false,
-            nextMatch: updated,
+            nextMatch: latest,
           });
           setLocalPhase("point_overlay");
         } else if (isError) {
@@ -1068,9 +1100,18 @@ export default function PvpGameScreen({
             message: evalRes.message,
             isSecondServe: false,
             didIWinPoint: false,
-            nextMatch: updated,
+            nextMatch: latest,
           });
           setLocalPhase("point_overlay");
+        } else if (latest.status === "finished" || latest.status === "abandoned") {
+          setLocalPhase("match_over");
+        } else if (latest.turn_owner === myRole) {
+          if (latest.turn_phase === "awaiting_intercept") {
+            setLocalPhase("ready_to_accept");
+          } else {
+            initPlanningStateForMatch(latest);
+            setLocalPhase("planning");
+          }
         } else {
           showFlash(
             t("pvp_game_move_sent").replace("{name}", proj.oppName),
@@ -1225,6 +1266,45 @@ export default function PvpGameScreen({
       };
     }
 
+    if (localPhase === "waiting_opponent") {
+      // Solange der Gegner unseren Ball noch nicht abgefangen hat, liegt der Ball auf seiner Seite am Zielpunkt
+      if (match.turn_phase === "awaiting_intercept" && match.last_move?.actorRole === myRole) {
+        return {
+          you: projection.courtPositions.you,
+          partner: projection.courtPositions.partner,
+          opp1: projection.courtPositions.opp1,
+          opp2: projection.courtPositions.opp2,
+          ball: {
+            side: "right" as const,
+            zone: match.last_move.targetZone,
+            type: match.last_move.shot,
+          },
+        };
+      }
+      // Gegner hat den Ball gefangen (planning) oder schlägt auf -> Ball liegt bei ihm auf seiner Seite
+      return {
+        ...projection.courtPositions,
+        ball: {
+          ...projection.courtPositions.ball,
+          side: "right" as const,
+        },
+      };
+    }
+
+    if ((localPhase === "ready_to_accept" || localPhase === "live_countdown") && incoming) {
+      // Vor dem Abschlag steht der schlagende Gegner exakt an seiner Schlag-Zone (fromZoneRight)
+      // und nicht schon an seinem späteren Laufziel am Netz
+      const preOpp1 = preIncomingOppPosRef.current?.opp1 || projection.courtPositions.opp1;
+      const preOpp2 = preIncomingOppPosRef.current?.opp2 || projection.courtPositions.opp2;
+      return {
+        you: projection.courtPositions.you,
+        partner: projection.courtPositions.partner,
+        opp1: incoming.hitterOppId === "opp1" ? incoming.fromZoneRight : preOpp1,
+        opp2: incoming.hitterOppId === "opp2" ? incoming.fromZoneRight : preOpp2,
+        ball: { side: "right" as const, zone: incoming.fromZoneRight, type: incoming.shot },
+      };
+    }
+
     if (isTimerPhase && incoming) {
       return {
         you: projection.courtPositions.you,
@@ -1236,10 +1316,57 @@ export default function PvpGameScreen({
     }
 
     return projection.courtPositions;
-  }, [isAnimatingAttack, attackAnim, isTimerPhase, incoming, projection.courtPositions]);
+  }, [
+    isAnimatingAttack,
+    attackAnim,
+    localPhase,
+    match.turn_phase,
+    match.last_move?.actorRole,
+    match.last_move?.targetZone,
+    match.last_move?.shot,
+    myRole,
+    isTimerPhase,
+    incoming,
+    projection.courtPositions,
+  ]);
+
+  const isOpponentTurnVisual =
+    localPhase === "waiting_opponent" ||
+    localPhase === "ready_to_accept" ||
+    localPhase === "live_countdown" ||
+    isTimerPhase;
+
+  const waitingOppHitter = useMemo<"opp1" | "opp2">(() => {
+    const bZone = renderedPositions.ball.zone;
+    const d1 = getZoneDist(renderedPositions.opp1, bZone);
+    const d2 = getZoneDist(renderedPositions.opp2, bZone);
+    return d2 < d1 ? "opp2" : "opp1";
+  }, [renderedPositions.ball.zone, renderedPositions.opp1, renderedPositions.opp2]);
 
   const courtHasSubmitted = isTimerPhase || isAnimatingAttack;
-  const courtIsAiActive = isTimerPhase;
+  const courtIsAiActive = isOpponentTurnVisual;
+
+  const courtHitterId: "you" | "partner" | "opp1" | "opp2" =
+    (isTimerPhase || localPhase === "ready_to_accept" || localPhase === "live_countdown") && incoming
+      ? incoming.hitterOppId
+      : localPhase === "waiting_opponent"
+      ? waitingOppHitter
+      : isAnimatingAttack && attackAnim
+      ? attackAnim.hitterSlot
+      : hitterId;
+
+  const courtActiveChar: "you" | "partner" | "opp1" | "opp2" = isOpponentTurnVisual
+    ? courtHitterId
+    : activeChar;
+
+  const courtPhase = isTimerPhase
+    ? "timer_running"
+    : localPhase === "planning"
+    ? "player_planning"
+    : isOpponentTurnVisual
+    ? "ai_prepare"
+    : "player_animating";
+
   const courtSelectedZone = isAnimatingAttack
     ? attackAnim?.targetZone || null
     : isTimerPhase
@@ -1570,18 +1697,12 @@ export default function PvpGameScreen({
             profiMode={Boolean(match.settings?.profiMode)}
             aiDifficulty={match.settings?.profiMode ? 4500 : 2500}
             selectedZone={courtSelectedZone}
-            selectedLaufZone={commands.you.run}
-            selectedPartnerZone={commands.partner.run}
-            activeChar={
-              isTimerPhase && incoming ? incoming.hitterOppId : activeChar
+            selectedLaufZone={localPhase === "planning" || isTimerPhase ? commands.you.run : null}
+            selectedPartnerZone={
+              localPhase === "planning" || isTimerPhase ? commands.partner.run : null
             }
-            hitterId={
-              isTimerPhase && incoming
-                ? incoming.hitterOppId
-                : isAnimatingAttack && attackAnim
-                ? attackAnim.hitterSlot
-                : hitterId
-            }
+            activeChar={courtActiveChar}
+            hitterId={courtHitterId}
             isTimerActive={isTimerPhase}
             turnResult={courtTurnResult}
             previewShot={localPhase === "planning" ? commands[hitterId].shot : null}
@@ -1612,7 +1733,7 @@ export default function PvpGameScreen({
             playerScore={projection.myScore}
             aiScore={projection.oppScore}
             isAiActive={courtIsAiActive}
-            phase={isTimerPhase ? "timer_running" : localPhase === "planning" ? "player_planning" : "player_animating"}
+            phase={courtPhase}
             isTimerPhase={isTimerPhase}
             isPlayerTeamServe={isMyTeamServe}
             hidePlayerLabels={!showNameTags}
