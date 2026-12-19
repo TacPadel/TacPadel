@@ -59,7 +59,9 @@ export default function PvpLobbyModal({
   const [myMatches, setMyMatches] = useState<PvpMatchRecord[]>([]);
   const [openMatches, setOpenMatches] = useState<PvpMatchRecord[]>([]);
   const [pvpStats, setPvpStats] = useState<PvpStatsRecord | null>(null);
-  const [onlineMap, setOnlineMap] = useState>(new Map());
+  const [onlineMap, setOnlineMap] = useState(
+  () => new Map<string, OnlinePlayerPresence>()
+);
 
   const [loading, setLoading] = useState<boolean>(false);
   const [busyActionId, setBusyActionId] = useState<string | null>(null);

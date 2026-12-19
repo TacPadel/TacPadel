@@ -164,7 +164,9 @@ export default function PvpGameScreen({
   const activeLoadout = useMemo(() => calculateLoadoutStats(), []);
   const showNameTags = useMemo(() => localStorage.getItem("tacpadel_show_nametags") !== "false", []);
 
-  const [onlineMap, setOnlineMap] = useState>(new Map());
+  const [onlineMap, setOnlineMap] = useState(
+  () => new Map<string, OnlinePlayerPresence>()
+);
   const [localPhase, setLocalPhase] = useState<LocalPvpPhase>(() => {
     if (initialMatch.status === "waiting") return "waiting_guest";
     if (initialMatch.status === "finished" || initialMatch.status === "abandoned") return "match_over";
