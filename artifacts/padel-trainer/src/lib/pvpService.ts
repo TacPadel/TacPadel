@@ -618,12 +618,15 @@ export async function claimPvpTimeout(matchId: string): Promise<PvpMatchRecord> 
 // 4. REALTIME-ABOS & LIVE ONLINE-STATUS (SUPABASE PRESENCE)
 // ============================================================================
 
+let pvpChannelSeq = 0;
+
 export function subscribeToPvpMatch(
   matchId: string,
   onMatchUpdated: (match: PvpMatchRecord) => void
 ): () => void {
+  const channelName = `pvp-match-${matchId}-${++pvpChannelSeq}`;
   const channel = supabase
-    .channel(`pvp-match-${matchId}`)
+    .channel(channelName)
     .on(
       "postgres_changes",
       {
@@ -650,8 +653,9 @@ export function subscribeToMyPvpMatches(
   userId: string,
   onAnyChange: () => void
 ): () => void {
+  const channelName = `pvp-user-matches-${userId}-${++pvpChannelSeq}`;
   const channel = supabase
-    .channel(`pvp-user-matches-${userId}`)
+    .channel(channelName)
     .on(
       "postgres_changes",
       {
@@ -686,78 +690,135 @@ export interface OnlinePlayerPresence {
   onlineAt: string;
 }
 
+type PresenceSyncCallback = (onlineMap: Map<string, OnlinePlayerPresence>) => void;
+
+let sharedPresenceChannel: ReturnType<typeof supabase.channel> | null = null;
+let sharedPresenceSubscribed = false;
+let sharedPresenceUserId: string | null = null;
+let sharedPresencePayload: OnlinePlayerPresence | null = null;
+let latestPresenceMap = new Map<string, OnlinePlayerPresence>();
+let presenceCleanupTimer: ReturnType<typeof setTimeout> | null = null;
+const presenceListeners = new Set<PresenceSyncCallback>();
+
+function emitPresenceSync() {
+  if (!sharedPresenceChannel) return;
+  const state = sharedPresenceChannel.presenceState<OnlinePlayerPresence>();
+  const map = new Map<string, OnlinePlayerPresence>();
+
+  Object.entries(state).forEach(([key, entries]) => {
+    const latest = entries[entries.length - 1];
+    if (latest) {
+      map.set(key, {
+        userId: latest.userId || key,
+        userName: latest.userName || "",
+        activeMatchId: latest.activeMatchId || null,
+        onlineAt: latest.onlineAt || new Date().toISOString(),
+      });
+    }
+  });
+
+  latestPresenceMap = map;
+  presenceListeners.forEach((cb) => cb(new Map(map)));
+}
+
 /**
  * Live-Online-Status via Supabase Presence:
- * Zeigt in der Lobby und im Match an, ob der Gegner gerade in der App
- * oder sogar live im selben Match ist.
+ * Teilt sich sauber einen einzigen Channel pro Browser-Tab, damit beim Wechsel
+ * zwischen Lobby und Match keine doppelten Subscriptions kollidieren.
  */
 export function subscribeToPvpPresence(params: {
   userId: string;
   userName: string;
   activeMatchId?: string | null;
-  onSync: (onlineMap: Map<string, OnlinePlayerPresence>) => void;
+  onSync: PresenceSyncCallback;
 }): {
   updateActiveMatch: (matchId: string | null) => Promise<void>;
   unsubscribe: () => void;
 } {
-  let currentMatchId = params.activeMatchId || null;
+  if (presenceCleanupTimer) {
+    clearTimeout(presenceCleanupTimer);
+    presenceCleanupTimer = null;
+  }
 
-  const channel = supabase.channel("tacpadel-pvp-presence", {
-    config: {
-      presence: {
-        key: params.userId,
-      },
-    },
-  });
+  presenceListeners.add(params.onSync);
 
-  const emitSync = () => {
-    const state = channel.presenceState<OnlinePlayerPresence>();
-    const map = new Map<string, OnlinePlayerPresence>();
-
-    Object.entries(state).forEach(([key, entries]) => {
-      const latest = entries[entries.length - 1];
-      if (latest) {
-        map.set(key, {
-          userId: latest.userId || key,
-          userName: latest.userName || "",
-          activeMatchId: latest.activeMatchId || null,
-          onlineAt: latest.onlineAt || new Date().toISOString(),
-        });
-      }
-    });
-
-    params.onSync(map);
+  sharedPresencePayload = {
+    userId: params.userId,
+    userName: params.userName,
+    activeMatchId: params.activeMatchId || null,
+    onlineAt: new Date().toISOString(),
   };
 
-  channel
-    .on("presence", { event: "sync" }, emitSync)
-    .on("presence", { event: "join" }, emitSync)
-    .on("presence", { event: "leave" }, emitSync)
-    .subscribe(async (status) => {
-      if (status === "SUBSCRIBED") {
-        await channel.track({
-          userId: params.userId,
-          userName: params.userName,
-          activeMatchId: currentMatchId,
-          onlineAt: new Date().toISOString(),
-        });
-      }
+  if (sharedPresenceChannel && sharedPresenceUserId !== params.userId) {
+    const oldChannel = sharedPresenceChannel;
+    sharedPresenceChannel = null;
+    sharedPresenceSubscribed = false;
+    supabase.removeChannel(oldChannel);
+  }
+
+  if (!sharedPresenceChannel) {
+    sharedPresenceUserId = params.userId;
+    const channel = supabase.channel("tacpadel-pvp-presence", {
+      config: {
+        presence: {
+          key: params.userId,
+        },
+      },
     });
+
+    sharedPresenceChannel = channel;
+    sharedPresenceSubscribed = false;
+
+    channel
+      .on("presence", { event: "sync" }, emitPresenceSync)
+      .on("presence", { event: "join" }, emitPresenceSync)
+      .on("presence", { event: "leave" }, emitPresenceSync)
+      .subscribe(async (status) => {
+        if (status === "SUBSCRIBED" && sharedPresenceChannel === channel) {
+          sharedPresenceSubscribed = true;
+          if (sharedPresencePayload) {
+            try {
+              await channel.track(sharedPresencePayload);
+            } catch {}
+          }
+        }
+      });
+  } else {
+    params.onSync(new Map(latestPresenceMap));
+    if (sharedPresenceSubscribed && sharedPresencePayload) {
+      sharedPresenceChannel.track(sharedPresencePayload).catch(() => {});
+    }
+  }
 
   return {
     updateActiveMatch: async (matchId: string | null) => {
-      currentMatchId = matchId;
-      try {
-        await channel.track({
-          userId: params.userId,
-          userName: params.userName,
-          activeMatchId: currentMatchId,
-          onlineAt: new Date().toISOString(),
-        });
-      } catch {}
+      sharedPresencePayload = {
+        userId: params.userId,
+        userName: params.userName,
+        activeMatchId: matchId,
+        onlineAt: new Date().toISOString(),
+      };
+      if (sharedPresenceChannel && sharedPresenceSubscribed) {
+        try {
+          await sharedPresenceChannel.track(sharedPresencePayload);
+        } catch {}
+      }
     },
     unsubscribe: () => {
-      supabase.removeChannel(channel);
+      presenceListeners.delete(params.onSync);
+      if (presenceListeners.size === 0 && sharedPresenceChannel) {
+        presenceCleanupTimer = setTimeout(() => {
+          presenceCleanupTimer = null;
+          if (presenceListeners.size === 0 && sharedPresenceChannel) {
+            const toRemove = sharedPresenceChannel;
+            sharedPresenceChannel = null;
+            sharedPresenceSubscribed = false;
+            sharedPresenceUserId = null;
+            latestPresenceMap = new Map();
+            supabase.removeChannel(toRemove);
+          }
+        }, 300);
+      }
     },
   };
 }
