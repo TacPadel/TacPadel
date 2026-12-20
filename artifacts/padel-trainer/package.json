@@ -83,6 +83,7 @@
     "@capacitor/core": "^8.6.0",
     "@capacitor/filesystem": "^8.1.5",
     "@capacitor/haptics": "^8.0.2",
+    "@capacitor/push-notifications": "^9.0.2",
     "@capacitor/share": "^8.0.3",
     "@mediapipe/tasks-vision": "^1.2.3",
     "@react-three/drei": "^10.7.7",

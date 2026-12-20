@@ -20,6 +20,11 @@ import {
   fetchMyPvpMatches,
   subscribeToMyPvpMatches,
 } from "./lib/pvpService";
+import {
+  consumePendingPushMatchId,
+  initPushNotifications,
+  unregisterPushToken,
+} from "./lib/pushNotifications";
 import { Capacitor } from '@capacitor/core';
 import { App as CapacitorApp } from '@capacitor/app';
 import { Browser } from '@capacitor/browser';
@@ -710,6 +715,18 @@ export default function App(): React.JSX.Element {
     window.addEventListener("tacpadel-open-pvp-match", handlePushOpen);
     return () => window.removeEventListener("tacpadel-open-pvp-match", handlePushOpen);
   }, []);
+
+  // System-Push auf Android/iOS registrieren, sobald User eingeloggt & online ist
+  useEffect(() => {
+    if (!user?.id || !isOnline) return;
+    initPushNotifications(user.id);
+
+    const coldStartMatchId = consumePendingPushMatchId();
+    if (coldStartMatchId) {
+      setPendingPvpMatchId(coldStartMatchId);
+      setActiveTab("game");
+    }
+  }, [user?.id, isOnline]);
 
   // Globales Realtime-Abo für offene PvP-Züge (zeigt Banner, wenn man außerhalb des Game-Tabs ist)
   useEffect(() => {
@@ -2081,6 +2098,7 @@ export default function App(): React.JSX.Element {
       return;
     }
 
+    await unregisterPushToken(user?.id);
     await signOut();
     localStorage.clear();
     sessionStorage.clear();
