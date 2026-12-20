@@ -2322,8 +2322,11 @@ export default function TacticalData(
       {previewTargetZoneId && previewSim && (() => {
         const sType = props.previewShot || props.positions.ball.type || "DRIVE";
         let lineColor = getShotColor(sType);
+        const isNeutralPvpIncoming = Boolean(
+          props.disableOpponentAutoMove && props.isTimerActive
+        );
 
-        if (props.profiMode) {
+        if (props.profiMode || isNeutralPvpIncoming) {
           lineColor = "#cbd5e1";
         } else {
           const hitFromZoneId = isLocked
@@ -2390,7 +2393,9 @@ export default function TacticalData(
         const isPostGlassLocked = Boolean(props.isTimerActive && hasBallHitGlass);
 
         return (
-          <group key={`preview-${previewTargetZoneId}-${sType}-${lineColor}-${isPostGlassLocked}`}>
+          <group
+            key={`preview-${previewTargetZoneId}-${sType}-${lineColor}-${isPostGlassLocked}-${isNeutralPvpIncoming}`}
+          >
             {previewSim.segments.map((seg, idx) => {
               if (seg.points.length < 2) return null;
               const pts = seg.points.map((p) => [p.x, p.y, p.z] as [number, number, number]);
@@ -2398,19 +2403,22 @@ export default function TacticalData(
               const isAfterGlassSeg = seg.kind === "after_glass";
 
               const segColor =
-                !props.profiMode && seg.kind === "por_exit"
+                !props.profiMode && !isNeutralPvpIncoming && seg.kind === "por_exit"
                   ? "#facc15"
-                  : !props.profiMode && isAfterGlassSeg && props.isTimerActive
+                  : !props.profiMode &&
+                    !isNeutralPvpIncoming &&
+                    isAfterGlassSeg &&
+                    props.isTimerActive
                   ? "#fb923c"
                   : lineColor;
 
               const segOpacity = isPostGlassLocked
                 ? isAfterGlassSeg
-                  ? props.profiMode
+                  ? props.profiMode || isNeutralPvpIncoming
                     ? 0.65
                     : 0.98
                   : 0.15
-                : props.profiMode
+                : props.profiMode || isNeutralPvpIncoming
                 ? isPrimary
                   ? 0.55
                   : 0.25
