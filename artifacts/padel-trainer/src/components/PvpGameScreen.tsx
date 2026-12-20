@@ -1695,7 +1695,9 @@ export default function PvpGameScreen({
             bestZones={[]}
             acceptableZones={[]}
             profiMode={Boolean(match.settings?.profiMode)}
-            aiDifficulty={match.settings?.profiMode ? 4500 : 2500}
+            aiDifficulty={4500}
+            showZoneLabels={false}
+            showCourtMarkings={false}
             selectedZone={courtSelectedZone}
             selectedLaufZone={localPhase === "planning" || isTimerPhase ? commands.you.run : null}
             selectedPartnerZone={
