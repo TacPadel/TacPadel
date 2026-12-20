@@ -373,7 +373,85 @@ export function projectMatchForViewer(
 }
 
 // ============================================================================
-// 4. PVP-SCHLAGAUSWERTUNG (MINIMIERTER RPG-CRIT OHNE KÜNSTLICHE WINNER-SPERRE)
+// 3b. DYNAMISCHE SCHLAG-VERFÜGBARKEIT (AUSGRAUEN PHYSISCH UNMÖGLICHER SCHLÄGE)
+// ============================================================================
+
+export type PvpShotDisableReason =
+  | "serve_only"
+  | "not_serve"
+  | "needs_glass"
+  | "before_glass_only"
+  | "too_close_net"
+  | "too_far_back";
+
+export interface PvpShotAvailability {
+  available: boolean;
+  reason?: PvpShotDisableReason;
+  /** Schlag ist spielbar, aber taktisch ungünstig -> Vorlage mit erhöhter Gegner-Crit-Chance */
+  isTacticalRisk?: boolean;
+}
+
+export function getPvpShotAvailability(params: {
+  shot: string;
+  fromZone: string;
+  isServeTurn: boolean;
+  ballContactType: "before_glass" | "after_glass" | null;
+  incomingShot?: string | null;
+}): PvpShotAvailability {
+  const s = (params.shot || "").toUpperCase();
+  const hRow = parseInt(params.fromZone?.[1] || "2", 10);
+  const contact = params.ballContactType;
+
+  // Aufschlag-Zug: ausschließlich AUFSCHLAG erlaubt
+  if (params.isServeTurn) {
+    return s === "AUFSCHLAG"
+      ? { available: true }
+      : { available: false, reason: "serve_only" };
+  }
+
+  // Laufender Ballwechsel: AUFSCHLAG nie erlaubt
+  if (s === "AUFSCHLAG") {
+    return { available: false, reason: "not_serve" };
+  }
+
+  // BAJADA: nur nach Scheibenkontakt, bis inkl. Reihe 3 (z. B. weiter Smash-Abpraller)
+  if (s === "BAJADA") {
+    if (contact === "before_glass") {
+      return { available: false, reason: "needs_glass" };
+    }
+    if (hRow >= 4) {
+      return { available: false, reason: "too_close_net" };
+    }
+    return { available: true };
+  }
+
+  // VOLLEY & BLOCK: nur vor der Scheibe und nicht ganz hinten an der Rückwand (Reihe 1)
+  if (s === "VOLLEY" || s === "BLOCK") {
+    if (contact === "after_glass") {
+      return { available: false, reason: "before_glass_only" };
+    }
+    if (hRow <= 1) {
+      return { available: false, reason: "too_far_back" };
+    }
+    return { available: true, isTacticalRisk: hRow === 2 };
+  }
+
+  // Taktisch ungünstige, aber physisch spielbare Schläge -> bleiben wählbar mit Risiko-Hinweis
+  if (s === "SMASH" && hRow <= 2) {
+    return { available: true, isTacticalRisk: true };
+  }
+  if ((s === "BANDEJA" || s === "VIBORA") && (hRow <= 1 || hRow >= 5)) {
+    return { available: true, isTacticalRisk: true };
+  }
+  if (s === "DRIVE" && hRow >= 4) {
+    return { available: true, isTacticalRisk: true };
+  }
+
+  return { available: true };
+}
+
+// ============================================================================
+// 4. PVP-SCHLAGAUSWERTUNG (SOFT-PENALTY + KONTER-CRIT STATT "FALSCHE ZONE")
 // ============================================================================
 
 export interface EvaluatePvpShotInput {
@@ -391,6 +469,8 @@ export interface EvaluatePvpShotInput {
   defenderMinStamina: number;
   staminaEnabled: boolean;
   previousIncomingQuality?: PvpShotQuality | null;
+  ballContactType?: "before_glass" | "after_glass" | null;
+  previousIncomingShot?: string | null;
 }
 
 export interface EvaluatePvpShotOutput {
@@ -432,7 +512,7 @@ export function evaluatePvpShot(input: EvaluatePvpShotInput): EvaluatePvpShotOut
     message,
   });
 
-  // 1. HARTE REGEL- & POSITIONSPRÜFUNG (wie im Singleplayer, 100 % nachvollziehbar)
+  // 1. HARTE REGELPRÜFUNG (nur echte Padel-Regelverstöße beim Aufschlag/Return)
   if (input.isServeTurn) {
     if (input.expectedSlot && input.hitterSlot !== input.expectedSlot) {
       return makeError(
@@ -448,17 +528,19 @@ export function evaluatePvpShot(input: EvaluatePvpShotInput): EvaluatePvpShotOut
         "Ein Punkt muss mit einem regulären Aufschlag eröffnet werden."
       );
     }
+    // Exakt synchron zur 3D-Linie: Spalte C (T-Linie) ist von links und rechts gültig!
     const isHitRight = hCol === "D" || hCol === "E";
     const isHitLeft = hCol === "A" || hCol === "B";
-    const isTargetRight = tCol === "D" || tCol === "E";
-    const isTargetLeft = tCol === "A" || tCol === "B";
-    const isDiagonal = (isHitRight && isTargetLeft) || (isHitLeft && isTargetRight);
+    const isDiagonal =
+      (isHitRight && ["A", "B", "C"].includes(tCol)) ||
+      (isHitLeft && ["C", "D", "E"].includes(tCol)) ||
+      hCol === "C";
 
     if (!isDiagonal || (tRow !== 2 && tRow !== 3)) {
       return makeError(
         "error_out",
         "❌ AUFSCHLAGFEHLER",
-        "Der Aufschlag muss diagonal im gegnerischen Aufschlagfeld (Reihe 2–3) landen."
+        "Der Aufschlag muss diagonal im gegnerischen Aufschlagfeld (Reihe 2–3, inkl. T-Linie C) landen."
       );
     }
   } else if (input.isReturnTurn && input.expectedSlot && input.hitterSlot !== input.expectedSlot) {
@@ -469,26 +551,11 @@ export function evaluatePvpShot(input: EvaluatePvpShotInput): EvaluatePvpShotOut
     );
   }
 
-  // Unmögliche Schläge aus falscher Zone -> direkter Ausführungsfehler
-  if (["VOLLEY", "BLOCK", "SMASH"].includes(s) && hRow <= 2) {
-    return makeError(
-      "error_net",
-      "❌ FALSCHE ZONE",
-      `${s} von der Grundlinie – der Ball bleibt im Netz hängen.`
-    );
-  }
-  if (s === "BAJADA" && hRow >= 4) {
-    return makeError(
-      "error_wall_direct",
-      "❌ ZU WEIT VORNE",
-      "Eine Bajada funktioniert nur aus dem Hinterfeld nach hohem Scheiben-Abpraller."
-    );
-  }
-
-  // 2. TAKTISCHE QUALITÄT BESTIMMEN
+  // 2. TAKTISCHE QUALITÄT BESTIMMEN (ungünstige Position = schwache Vorlage statt künstlichem Fehler)
   let quality: PvpShotQuality = "solid";
   let isCrit = false;
   let isPor3Crit = false;
+  let isAwkwardPosition = false;
 
   const isExhausted = input.staminaEnabled && input.hitterStamina <= 0;
   if (isExhausted && Math.random() < PVP_CRIT_CHANCES.exhaustedNetErrorChance) {
@@ -502,40 +569,90 @@ export function evaluatePvpShot(input: EvaluatePvpShotInput): EvaluatePvpShotOut
   // Bewertung je Schlagtyp
   switch (s) {
     case "AUFSCHLAG":
-      quality = tRow === 3 && (tCol === "A" || tCol === "E") ? "strong" : "solid";
+      quality =
+        tRow === 3 && (tCol === "A" || tCol === "E" || tCol === "C") ? "strong" : "solid";
       break;
     case "LOB":
-      if (tRow >= 3) quality = "wobble";
-      else quality = oppsAtNet ? "strong" : "solid";
+      if (tRow >= 3) {
+        quality = "wobble";
+        isAwkwardPosition = true;
+      } else {
+        quality = oppsAtNet ? "strong" : "solid";
+      }
       break;
     case "CHIQUITA":
-      if (tRow <= 2) quality = "wobble";
-      else quality = oppsAtNet && tRow >= 4 ? "strong" : "solid";
+      if (tRow <= 2) {
+        quality = "wobble";
+        isAwkwardPosition = true;
+      } else {
+        quality = oppsAtNet && tRow >= 4 ? "strong" : "solid";
+      }
       break;
     case "BANDEJA":
-      quality = tRow <= 2 ? "strong" : tRow >= 4 ? "wobble" : "solid";
+      if (hRow <= 1 || hRow >= 5) {
+        quality = "wobble";
+        isAwkwardPosition = true;
+      } else {
+        quality = tRow <= 2 ? "strong" : tRow >= 4 ? "wobble" : "solid";
+      }
       break;
     case "VIBORA":
-      quality = tRow <= 2 && tCol !== "C" ? "strong" : tRow >= 4 ? "wobble" : "solid";
+      if (hRow <= 1 || hRow >= 5) {
+        quality = "wobble";
+        isAwkwardPosition = true;
+      } else {
+        quality = tRow <= 2 && tCol !== "C" ? "strong" : tRow >= 4 ? "wobble" : "solid";
+      }
       break;
-    case "BAJADA":
-      quality = tRow <= 2 ? "strong" : "solid";
+    case "BAJADA": {
+      // Bajada funktioniert in Reihe 1–2 und nach Scheiben-Abpraller (z. B. Smash) auch stark in Reihe 3
+      const validRow3Rebound =
+        hRow === 3 && input.ballContactType !== "before_glass";
+      if (hRow >= 4 || input.ballContactType === "before_glass") {
+        quality = "wobble";
+        isAwkwardPosition = true;
+      } else if (hRow <= 2 || validRow3Rebound) {
+        quality = tRow <= 2 ? "strong" : "solid";
+      } else {
+        quality = "solid";
+      }
       break;
+    }
     case "VOLLEY":
-      quality = tRow <= 2 ? "strong" : tRow >= 4 && oppsAtNet ? "wobble" : "solid";
+      if (hRow <= 2 || input.ballContactType === "after_glass") {
+        quality = "wobble";
+        isAwkwardPosition = true;
+      } else {
+        quality = tRow <= 2 ? "strong" : tRow >= 4 && oppsAtNet ? "wobble" : "solid";
+      }
       break;
     case "SMASH":
-      if (hRow >= 3 && tRow <= 3) {
+      if (hRow <= 2) {
+        quality = "wobble";
+        isAwkwardPosition = true;
+      } else if (hRow >= 3 && tRow <= 3) {
         quality = "strong";
       } else {
         quality = "wobble";
+        isAwkwardPosition = true;
       }
       break;
     case "BLOCK":
-      quality = tRow >= 2 && tRow <= 4 ? "solid" : "wobble";
+      if (hRow <= 2 || input.ballContactType === "after_glass") {
+        quality = "wobble";
+        isAwkwardPosition = true;
+      } else {
+        quality = tRow >= 2 && tRow <= 4 ? "solid" : "wobble";
+      }
       break;
     default:
-      quality = tRow >= 4 && oppsAtNet ? "wobble" : "solid";
+      // DRIVE
+      if (hRow >= 4) {
+        quality = "wobble";
+        isAwkwardPosition = true;
+      } else {
+        quality = tRow >= 4 && oppsAtNet ? "wobble" : "solid";
+      }
       break;
   }
 
@@ -545,27 +662,49 @@ export function evaluatePvpShot(input: EvaluatePvpShotInput): EvaluatePvpShotOut
     else if (quality === "solid") quality = "wobble";
   }
 
-  // 3. MINIMIERTER RPG-CRIT-WÜRFEL (OHNE KÜNSTLICHE WINNER-SPERRE)
+  // 3. RPG-CRIT-WÜRFEL (DEUTLICH ERHÖHTE KONTER-CRIT-CHANCE GEGEN SCHWACHE VORLAGE / WOBBLE)
+  const vsWobble = input.previousIncomingQuality === "wobble";
+  const counterCritBonus = vsWobble ? 0.25 : 0;
+
   if (!isExhausted && quality === "strong") {
     if (s === "SMASH" && hRow >= 3 && tRow <= 3) {
       const por3Chance =
         PVP_CRIT_CHANCES.smashPor3Base +
-        (input.previousIncomingQuality === "wobble" ? PVP_CRIT_CHANCES.smashPor3VsWobbleBonus : 0);
+        (vsWobble ? PVP_CRIT_CHANCES.smashPor3VsWobbleBonus + 0.1 : 0);
 
       if (Math.random() < por3Chance) {
         quality = "crit";
         isCrit = true;
         isPor3Crit = true;
-      }
-    } else if (["VIBORA", "BAJADA", "VOLLEY", "BANDEJA"].includes(s)) {
-      if (Math.random() < PVP_CRIT_CHANCES.offensiveCritBase) {
+      } else if (vsWobble && Math.random() < 0.35) {
+        // Konter-Smash gegen Vorlage wird zumindest ein scharfer Crit-Smash
         quality = "crit";
         isCrit = true;
       }
+    } else if (["VIBORA", "BAJADA", "VOLLEY", "BANDEJA"].includes(s)) {
+      const critChance = PVP_CRIT_CHANCES.offensiveCritBase + counterCritBonus;
+      if (Math.random() < critChance) {
+        quality = "crit";
+        isCrit = true;
+      }
+    } else if (vsWobble && Math.random() < 0.18) {
+      quality = "crit";
+      isCrit = true;
     }
   } else if (
     !isExhausted &&
     quality === "solid" &&
+    vsWobble &&
+    ["SMASH", "VIBORA", "BAJADA", "VOLLEY", "BANDEJA"].includes(s) &&
+    Math.random() < counterCritBonus
+  ) {
+    // Auch ein solider Angriff gegen eine Vorlage kann kritisch bestrafen
+    quality = "crit";
+    isCrit = true;
+  } else if (
+    !isExhausted &&
+    quality === "solid" &&
+    !vsWobble &&
     ["SMASH", "VIBORA"].includes(s) &&
     Math.random() < PVP_CRIT_CHANCES.pressureWobbleChance
   ) {
@@ -592,11 +731,16 @@ export function evaluatePvpShot(input: EvaluatePvpShotInput): EvaluatePvpShotOut
         PVP_TIMER_CONFIG.launchDelayMs
     );
   } else {
-    const mult = PVP_TIMER_CONFIG.qualityFlightMultiplier[quality === "error" ? "solid" : quality];
+    const mult = PVP_TIMER_CONFIG.qualityFlightMultiplier[quality];
     let rawTimer = Math.round(physicsFlightMs * mult) + PVP_TIMER_CONFIG.launchDelayMs;
 
+    // Ungünstige Schlagposition gibt dem Gegner extra Reaktionszeit
+    if (isAwkwardPosition) {
+      rawTimer = Math.round(rawTimer * 1.12);
+    }
+
     // Härtefall Smash gegen Netzspieler: knapper Timer zwingt zum Lesen des Glas-Rebounds vorne
-    if (s === "SMASH" && oppsAtNet) {
+    if (s === "SMASH" && oppsAtNet && !isAwkwardPosition) {
       rawTimer = Math.round(rawTimer * PVP_TIMER_CONFIG.smashVsNetMultiplier);
     }
 
@@ -621,16 +765,20 @@ export function evaluatePvpShot(input: EvaluatePvpShotInput): EvaluatePvpShotOut
     message = "Perfekt getroffener Smash – der Ball fliegt hoch über die 3-Meter-Seitenwand!";
   } else if (isCrit) {
     turnResult = "success";
-    title = `⚡ CRIT ${s}!`;
-    message = `Scharfer kritischer ${s} – extrem wenig Reaktionszeit für den Gegner!`;
+    title = vsWobble ? `🔥 KONTER-CRIT ${s}!` : `⚡ CRIT ${s}!`;
+    message = vsWobble
+      ? `Vorlage eiskalt bestraft – extrem wenig Reaktionszeit für den Gegner!`
+      : `Scharfer kritischer ${s} – extrem wenig Reaktionszeit für den Gegner!`;
   } else if (quality === "strong") {
     turnResult = "success";
     title = `⭐ STARKER ${s}`;
     message = `Druckvoller ${s} auf ${input.targetZone} – der Gegner steht unter Druck.`;
   } else if (quality === "wobble") {
     turnResult = "recovery";
-    title = `⚠️ WACKLER (${s})`;
-    message = `Unpräziser ${s} – dein Gegner bekommt viel Zeit für den Konter.`;
+    title = isAwkwardPosition ? `⚠️ SCHWACHE VORLAGE (${s})` : `⚠️ WACKLER (${s})`;
+    message = isAwkwardPosition
+      ? `Ungünstige Position für ${s} – harmloser Ball, dein Gegner hat erhöhte Crit-Chance!`
+      : `Unpräziser ${s} – dein Gegner bekommt viel Zeit und erhöhte Crit-Chance für den Konter.`;
   }
 
   return {

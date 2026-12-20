@@ -28,9 +28,11 @@ import { PVP_EMOTES, PVP_MAX_STAMINA, type PvpEmoteDef } from "../lib/pvpBalance
 import {
   type PvpMatchRecord,
   type PvpMovePayload,
+  type PvpShotDisableReason,
   applyTeamStaminaForTurn,
   evaluatePvpShot,
   getPvpServerInfo,
+  getPvpShotAvailability,
   getViewerRole,
   getZoneDist,
   isInterceptExpired,
@@ -79,6 +81,14 @@ type BallInterceptPayload = {
   interceptZone: string;
 };
 
+type PointOverlayState = {
+  title: string;
+  message: string;
+  isSecondServe: boolean;
+  didIWinPoint: boolean;
+  nextMatch: PvpMatchRecord;
+};
+
 type OnlinePresenceMap = Map<string, OnlinePlayerPresence>;
 type TimeoutHandle = ReturnType<typeof setTimeout>;
 type TimeoutSet = Set<TimeoutHandle>;
@@ -103,6 +113,56 @@ function resolvePartnerDisplayName(): string {
   const id = localStorage.getItem("tacpadel_partner_id") || "partner_rookie";
   const shopPartner = SHOP_PARTNERS.find((p) => p.id === id);
   return shopPartner ? shopPartner.name.split(" (")[0] : SHOP_PARTNERS[0].name.split(" (")[0];
+}
+
+function formatDisableReason(reason: PvpShotDisableReason | undefined, lang: string): string {
+  if (!reason) return "";
+  if (lang === "en") {
+    switch (reason) {
+      case "serve_only":
+        return "SERVE ONLY";
+      case "not_serve":
+        return "IN RALLY";
+      case "needs_glass":
+        return "AFTER GLASS";
+      case "before_glass_only":
+        return "BEFORE GLASS";
+      case "too_close_net":
+        return "TOO CLOSE";
+      case "too_far_back":
+        return "TOO FAR BACK";
+    }
+  }
+  if (lang === "es") {
+    switch (reason) {
+      case "serve_only":
+        return "SOLO SAQUE";
+      case "not_serve":
+        return "EN JUEGO";
+      case "needs_glass":
+        return "TRAS CRISTAL";
+      case "before_glass_only":
+        return "ANTES CRISTAL";
+      case "too_close_net":
+        return "MUY CERCA";
+      case "too_far_back":
+        return "MUY ATRÁS";
+    }
+  }
+  switch (reason) {
+    case "serve_only":
+      return "NUR AUFSCHLAG";
+    case "not_serve":
+      return "IM BALLWECHSEL";
+    case "needs_glass":
+      return "NACH SCHEIBE";
+    case "before_glass_only":
+      return "VOR SCHEIBE";
+    case "too_close_net":
+      return "ZU NAH AM NETZ";
+    case "too_far_back":
+      return "ZU WEIT HINTEN";
+  }
 }
 
 function buildBoardItems(
@@ -244,14 +304,9 @@ export default function PvpGameScreen({
     flightMs: number;
   } | null>(null);
 
-  // Punkt-/Ergebnis-Overlay nach Fehler, verpasstem Ball oder Por-3-Crit
-  const [pointOverlay, setPointOverlay] = useState<{
-    title: string;
-    message: string;
-    isSecondServe: boolean;
-    didIWinPoint: boolean;
-    nextMatch: PvpMatchRecord;
-  } | null>(null);
+  // Punkt-/Ergebnis-Overlay (Gewinn, Fehler, verpasster Ball oder Por-3-Crit)
+  const [pointOverlay, setPointOverlay] = useState<PointOverlayState | null>(null);
+  const pendingWinOverlayRef = useRef<PointOverlayState | null>(null);
 
   // Flash-Banner
   const [flashMsg, setFlashMsg] = useState<{ text: string; color: string } | null>(null);
@@ -320,7 +375,10 @@ export default function PvpGameScreen({
   // =========================================================================
 
   const lastTurnNumberRef = useRef<number>(initialMatch.turn_number);
-  const lastScoreKeyRef = useRef<string>(`${initialMatch.score_host}:${initialMatch.score_guest}`);
+  const lastKnownScoreRef = useRef<{ host: number; guest: number }>({
+    host: initialMatch.score_host,
+    guest: initialMatch.score_guest,
+  });
 
   const initPlanningStateForMatch = useCallback(
     (m: PvpMatchRecord) => {
@@ -332,6 +390,7 @@ export default function PvpGameScreen({
       let nextHitter: "you" | "partner" = "you";
       if (isMyServe) {
         nextHitter = srv.serverSlot;
+        setLastBallContactType(null);
       } else {
         const myYou = role === "host" ? m.court_state.hostYou : m.court_state.guestYou;
         const myPartner = role === "host" ? m.court_state.hostPartner : m.court_state.guestPartner;
@@ -390,6 +449,8 @@ export default function PvpGameScreen({
             defenderRole: role,
             reason: "reload_expired",
           });
+          lastKnownScoreRef.current = { host: updated.score_host, guest: updated.score_guest };
+          lastTurnNumberRef.current = updated.turn_number;
           setMatch(updated);
           setPointOverlay({
             title: tr("pvp_game_reload_expired_title"),
@@ -519,20 +580,26 @@ export default function PvpGameScreen({
     }
   }, [localPhase, projection.mirroredIncomingMove, match, launchInterceptSequence]);
 
-  // Realtime-Abo für Live-Übergänge
+  // Realtime-Abo für Live-Übergänge + zuverlässige Punktgewinn-Banner & Overlays
   useEffect(() => {
     const unsub = subscribeToPvpMatch(match.id, (updated) => {
       const role = getViewerRole(updated, userId) || "host";
       const prevTurn = lastTurnNumberRef.current;
-      const scoreKey = `${updated.score_host}:${updated.score_guest}`;
-      const scoreChanged = scoreKey !== lastScoreKeyRef.current;
+      const prevScores = lastKnownScoreRef.current;
 
-      if (scoreChanged) {
-        rallyKeyframesRef.current = [];
-        rallyStepsRef.current = [];
-        setRallySaved(false);
-        lastScoreKeyRef.current = scoreKey;
-      }
+      const myPrev = role === "host" ? prevScores.host : prevScores.guest;
+      const myNow = role === "host" ? updated.score_host : updated.score_guest;
+      const oppPrev = role === "host" ? prevScores.guest : prevScores.host;
+      const oppNow = role === "host" ? updated.score_guest : updated.score_host;
+
+      const didIJustScore = myNow > myPrev;
+      const didOppJustScore = oppNow > oppPrev;
+      const scoreChanged = didIJustScore || didOppJustScore;
+
+      lastKnownScoreRef.current = { host: updated.score_host, guest: updated.score_guest };
+
+      const oppDisplayName =
+        role === "host" ? updated.guest_name || "Gegner" : updated.host_name || "Gegner";
 
       // Emote vom Gegner anzeigen, falls neu gesetzt
       if (
@@ -549,12 +616,88 @@ export default function PvpGameScreen({
 
       setMatch(updated);
 
+      // Match beendet
       if (updated.status === "finished" || updated.status === "abandoned") {
+        if (didIJustScore || updated.winner_role === role) {
+          triggerWinHaptic();
+          playSfx("crowd_cheer");
+        }
         if (localPhaseRef.current !== "point_overlay") {
           setLocalPhase("match_over");
         }
         lastTurnNumberRef.current = updated.turn_number;
         return;
+      }
+
+      // Punkt gewonnen (egal ob wir oder Gegner danach Aufschlag haben!)
+      if (didIJustScore) {
+        lastTurnNumberRef.current = updated.turn_number;
+        triggerWinHaptic();
+        playSfx("crowd_cheer");
+
+        const isMyPor3 = Boolean(
+          updated.last_move?.isPor3Crit && updated.last_move.actorRole === role
+        );
+        const isOppUnforcedError = Boolean(
+          updated.last_move?.actorRole !== role &&
+            updated.last_move?.turnResult?.startsWith("error")
+        );
+
+        const winTitle = isMyPor3
+          ? lang === "en"
+            ? `💥 POR-3 WINNER! (${myNow}:${oppNow})`
+            : lang === "es"
+            ? `💥 ¡GANADOR POR 3! (${myNow}:${oppNow})`
+            : `💥 POR-3 WINNER! (${myNow}:${oppNow})`
+          : lang === "en"
+          ? `🏆 POINT WON! (${myNow}:${oppNow})`
+          : lang === "es"
+          ? `🏆 ¡PUNTO GANADO! (${myNow}:${oppNow})`
+          : `🏆 PUNKT GEWONNEN! (${myNow}:${oppNow})`;
+
+        const winMessage = isMyPor3
+          ? lang === "en"
+            ? `Unstoppable Por-3 Smash against ${oppDisplayName}!`
+            : lang === "es"
+            ? `¡Remate Por 3 imparable contra ${oppDisplayName}!`
+            : `Unaufhaltbarer Por-3 Smash gegen ${oppDisplayName}!`
+          : isOppUnforcedError
+          ? lang === "en"
+            ? `${oppDisplayName} made an unforced error (${updated.last_move?.title || "Error"}).`
+            : lang === "es"
+            ? `${oppDisplayName} cometió un error no forzado (${updated.last_move?.title || "Error"}).`
+            : `${oppDisplayName} macht einen Fehler (${updated.last_move?.title || "Fehler"}).`
+          : lang === "en"
+          ? `${oppDisplayName} couldn't reach your shot!`
+          : lang === "es"
+          ? `¡${oppDisplayName} no pudo alcanzar tu golpe!`
+          : `${oppDisplayName} konnte deinen Ball nicht mehr erreichen!`;
+
+        showFlash(winTitle, "text-emerald-400", 3400);
+
+        const winOverlay: PointOverlayState = {
+          title: winTitle,
+          message: winMessage,
+          isSecondServe: false,
+          didIWinPoint: true,
+          nextMatch: updated,
+        };
+
+        if (localPhaseRef.current === "animating_attack") {
+          pendingWinOverlayRef.current = winOverlay;
+        } else {
+          setRallySaved(false);
+          setSentEmoteId(null);
+          setPointOverlay(winOverlay);
+          setLocalPhase("point_overlay");
+        }
+        return;
+      }
+
+      if (scoreChanged) {
+        rallyKeyframesRef.current = [];
+        rallyStepsRef.current = [];
+        setRallySaved(false);
       }
 
       if (updated.turn_number === prevTurn) {
@@ -593,16 +736,7 @@ export default function PvpGameScreen({
             setLocalPhase("ready_to_accept");
           }
         } else {
-          // Z. B. Gegner hat einen Fehler gemacht und wir haben den nächsten Aufschlag
           if (localPhaseRef.current !== "point_overlay" && localPhaseRef.current !== "animating_attack") {
-            if (scoreChanged) {
-              const myPrev = role === "host" ? matchRef.current.score_host : matchRef.current.score_guest;
-              const myNow = role === "host" ? updated.score_host : updated.score_guest;
-              if (myNow > myPrev) {
-                triggerWinHaptic();
-                playSfx("crowd_cheer");
-              }
-            }
             initPlanningStateForMatch(updated);
             setLocalPhase("planning");
           }
@@ -642,8 +776,9 @@ export default function PvpGameScreen({
           defenderRole: myRole,
           reason: "por3_crit",
         });
-        setMatch(updated);
+        lastKnownScoreRef.current = { host: updated.score_host, guest: updated.score_guest };
         lastTurnNumberRef.current = updated.turn_number;
+        setMatch(updated);
         setPointOverlay({
           title: t("pvp_game_por3_title"),
           message: t("pvp_game_por3_desc").replace("{name}", proj.oppName),
@@ -802,8 +937,9 @@ export default function PvpGameScreen({
           defenderRole: myRole,
           reason: failReason,
         });
-        setMatch(updated);
+        lastKnownScoreRef.current = { host: updated.score_host, guest: updated.score_guest };
         lastTurnNumberRef.current = updated.turn_number;
+        setMatch(updated);
         setPointOverlay({
           title:
             failReason === "missed_time"
@@ -933,6 +1069,8 @@ export default function PvpGameScreen({
       defenderMinStamina: Math.min(proj.stamina.opp1, proj.stamina.opp2),
       staminaEnabled: currentMatch.settings?.staminaEnabled !== false,
       previousIncomingQuality: proj.mirroredIncomingMove?.quality || null,
+      ballContactType: lastBallContactType,
+      previousIncomingShot: proj.mirroredIncomingMove?.shot || null,
     });
 
     const o1Row = parseInt(proj.courtPositions.opp1[1] || "2", 10);
@@ -1055,6 +1193,8 @@ export default function PvpGameScreen({
       ? "text-cyan-400"
       : evalRes.isCrit
       ? "text-amber-300"
+      : evalRes.quality === "wobble"
+      ? "text-amber-400"
       : "text-emerald-400";
     showFlash(evalRes.title, flashColor, 2400);
 
@@ -1066,6 +1206,7 @@ export default function PvpGameScreen({
         updatedStamina,
       });
 
+      lastKnownScoreRef.current = { host: updated.score_host, guest: updated.score_guest };
       lastTurnNumberRef.current = updated.turn_number;
       setMatch(updated);
       setIsSyncing(false);
@@ -1083,6 +1224,16 @@ export default function PvpGameScreen({
         });
 
         const latest = matchRef.current;
+
+        // Falls während unserer Schlag-Animation bereits ein Punktgewinn einging -> Overlay jetzt anzeigen
+        if (pendingWinOverlayRef.current) {
+          const queued = pendingWinOverlayRef.current;
+          pendingWinOverlayRef.current = null;
+          setRallySaved(false);
+          setPointOverlay(queued);
+          setLocalPhase("point_overlay");
+          return;
+        }
 
         if (isFirstServeFault) {
           setPointOverlay({
@@ -1132,6 +1283,10 @@ export default function PvpGameScreen({
   const handleContinueFromOverlay = () => {
     if (!pointOverlay) return;
     const next = pointOverlay.nextMatch;
+    if (!pointOverlay.isSecondServe) {
+      rallyKeyframesRef.current = [];
+      rallyStepsRef.current = [];
+    }
     setPointOverlay(null);
     setRallySaved(false);
     setSentEmoteId(null);
@@ -1384,6 +1539,17 @@ export default function PvpGameScreen({
   const totalPts = match.score_host + match.score_guest;
   const srvInfo = getPvpServerInfo(totalPts);
   const isMyTeamServe = srvInfo.serverRole === myRole;
+  const isMyServeTurnNow =
+    localPhase === "planning" &&
+    match.court_state.ballType === "PREPARE_SERVE" &&
+    isMyTeamServe;
+  const hitterFromZoneNow =
+    hitterId === "you" ? projection.courtPositions.you : projection.courtPositions.partner;
+  const hasCounterCritOpportunity = Boolean(
+    localPhase === "planning" &&
+      match.court_state.ballType !== "PREPARE_SERVE" &&
+      incoming?.quality === "wobble"
+  );
 
   const staminaEnabled = match.settings?.staminaEnabled !== false;
   const opp1Pct = Math.max(0, Math.min(100, (projection.stamina.opp1 / PVP_MAX_STAMINA) * 100));
@@ -1825,7 +1991,7 @@ export default function PvpGameScreen({
         {(localPhase === "planning" || isTimerPhase) && (
           <>
             <div className="flex items-center justify-between px-1 gap-2">
-              <div className="flex items-center gap-2 truncate">
+              <div className="flex items-center gap-1.5 truncate">
                 <span
                   className={`text-[9px] font-black tracking-widest uppercase ${
                     activeChar === "you" ? "text-purple-400" : "text-cyan-400"
@@ -1854,6 +2020,16 @@ export default function PvpGameScreen({
                         : t("pvp_game_before_glass_badge")}
                     </span>
                   )}
+
+                {hasCounterCritOpportunity && (
+                  <span className="text-[8px] font-black uppercase tracking-wider px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/60 text-amber-300 animate-pulse shrink-0">
+                    {lang === "en"
+                      ? "🔥 COUNTER +CRIT"
+                      : lang === "es"
+                      ? "🔥 CONTRA +CRIT"
+                      : "🔥 KONTER +CRIT"}
+                  </span>
+                )}
 
                 {match.settings?.equalizedGear && (
                   <span className="hidden sm:inline-block text-[8px] font-black uppercase tracking-wider px-2 py-0.5 rounded bg-cyan-950/40 border border-cyan-500/30 text-cyan-300">
@@ -2004,7 +2180,7 @@ export default function PvpGameScreen({
         )}
       </div>
 
-      {/* SCHLAG-AUSWAHL MODAL */}
+      {/* DYNAMISCHES SCHLAG-AUSWAHL MODAL (UNMÖGLICHE SCHLÄGE AUSGEGRAUT) */}
       <AnimatePresence>
         {isShotModalOpen && (
           <>
@@ -2023,26 +2199,70 @@ export default function PvpGameScreen({
               className="fixed bottom-20 lg:bottom-6 left-3 right-3 lg:left-1/2 lg:-translate-x-1/2 lg:w-full lg:max-w-2xl z-[70] bg-[#050b18] border border-orange-500/40 p-5 rounded-3xl shadow-[0_-20px_50px_rgba(0,0,0,0.95)] flex flex-col max-h-[70vh]"
             >
               <div className="w-12 h-1.5 bg-slate-700 rounded-full mx-auto mb-3" />
-              <h3 className="text-sm font-black tracking-widest text-orange-400 uppercase mb-3">
-                {t("game_which_shot_modal")}
-              </h3>
+              <div className="flex items-center justify-between gap-2 mb-3">
+                <h3 className="text-sm font-black tracking-widest text-orange-400 uppercase">
+                  {t("game_which_shot_modal")}
+                </h3>
+                {hasCounterCritOpportunity && (
+                  <span className="text-[9px] font-black uppercase tracking-wider px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/60 text-amber-300">
+                    {lang === "en"
+                      ? "🔥 COUNTER +CRIT"
+                      : lang === "es"
+                      ? "🔥 CONTRA +CRIT"
+                      : "🔥 KONTER +CRIT"}
+                  </span>
+                )}
+              </div>
               <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 overflow-y-auto custom-scrollbar pb-2">
                 {SHOT_TYPES.map((shot) => {
                   const isSelected = commands[activeChar].shot === shot;
+                  const avail = getPvpShotAvailability({
+                    shot,
+                    fromZone: hitterFromZoneNow,
+                    isServeTurn: isMyServeTurnNow,
+                    ballContactType: lastBallContactType,
+                    incomingShot: incoming?.shot || null,
+                  });
+
+                  const reasonLabel = !avail.available
+                    ? formatDisableReason(avail.reason, lang)
+                    : avail.isTacticalRisk
+                    ? lang === "en"
+                      ? "RISKY"
+                      : lang === "es"
+                      ? "RIESGO"
+                      : "RISIKO"
+                    : "";
+
                   return (
                     <button
                       key={shot}
+                      disabled={!avail.available}
                       onClick={() => {
+                        if (!avail.available) return;
                         updateCommand(activeChar, { shot });
                         setIsShotModalOpen(false);
                       }}
-                      className={`py-3 px-1 rounded-lg border text-[9px] font-black uppercase tracking-wider transition-all ${
-                        isSelected
+                      className={`py-2.5 px-1 rounded-lg border text-[9px] font-black uppercase tracking-wider transition-all flex flex-col items-center justify-center gap-0.5 ${
+                        !avail.available
+                          ? "bg-slate-950/60 border-slate-800/60 text-slate-600 opacity-40 cursor-not-allowed"
+                          : isSelected
                           ? "bg-orange-600/20 border-orange-500 text-orange-300"
+                          : avail.isTacticalRisk
+                          ? "bg-amber-950/20 border-amber-500/35 text-amber-200/90 hover:bg-amber-900/30"
                           : "bg-slate-900/50 border-slate-800 text-slate-300 hover:bg-slate-800"
                       }`}
                     >
-                      {formatShotName(shot, lang)}
+                      <span>{formatShotName(shot, lang)}</span>
+                      {reasonLabel && (
+                        <span
+                          className={`text-[7px] font-bold leading-none ${
+                            !avail.available ? "text-slate-500" : "text-amber-400"
+                          }`}
+                        >
+                          {reasonLabel}
+                        </span>
+                      )}
                     </button>
                   );
                 })}
@@ -2059,10 +2279,18 @@ export default function PvpGameScreen({
             initial={{ y: 90, opacity: 0 }}
             animate={{ y: 0, opacity: 1 }}
             exit={{ y: 90, opacity: 0 }}
-            className="absolute bottom-4 left-3 right-3 z-50 bg-[#050b18]/95 backdrop-blur-xl border border-slate-700 p-4 rounded-2xl shadow-[0_-10px_40px_rgba(0,0,0,0.9)] flex flex-col gap-3"
+            className={`absolute bottom-4 left-3 right-3 z-50 bg-[#050b18]/95 backdrop-blur-xl border p-4 rounded-2xl shadow-[0_-10px_40px_rgba(0,0,0,0.9)] flex flex-col gap-3 ${
+              pointOverlay.didIWinPoint
+                ? "border-emerald-500/60 shadow-[0_0_30px_rgba(16,185,129,0.2)]"
+                : "border-slate-700"
+            }`}
           >
             <div className="flex flex-col gap-1">
-              <h3 className="text-sm sm:text-base font-black uppercase tracking-widest text-white">
+              <h3
+                className={`text-sm sm:text-base font-black uppercase tracking-widest ${
+                  pointOverlay.didIWinPoint ? "text-emerald-400" : "text-white"
+                }`}
+              >
                 {pointOverlay.title}
               </h3>
               <p className="text-xs text-slate-300 leading-relaxed">{pointOverlay.message}</p>
@@ -2113,7 +2341,11 @@ export default function PvpGameScreen({
 
               <button
                 onClick={handleContinueFromOverlay}
-                className="flex-1 py-3 rounded-xl bg-white hover:bg-slate-200 text-black font-black text-xs uppercase tracking-[0.18em] active:scale-95 transition-all"
+                className={`flex-1 py-3 rounded-xl font-black text-xs uppercase tracking-[0.18em] active:scale-95 transition-all ${
+                  pointOverlay.didIWinPoint
+                    ? "bg-gradient-to-r from-emerald-500 to-cyan-500 hover:brightness-110 text-black"
+                    : "bg-white hover:bg-slate-200 text-black"
+                }`}
               >
                 {pointOverlay.isSecondServe
                   ? t("pvp_game_second_serve_btn")
