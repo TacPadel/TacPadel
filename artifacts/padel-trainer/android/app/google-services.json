@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "506956844527",
+    "project_id": "tacpadel-d3737",
+    "storage_bucket": "tacpadel-d3737.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:506956844527:android:fcac8b935bde944d263a1a",
+        "android_client_info": {
+          "package_name": "com.TacPadel.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCkHPUDGFGTrEgxH3DqlDSyqi9Fd6EkBLc"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

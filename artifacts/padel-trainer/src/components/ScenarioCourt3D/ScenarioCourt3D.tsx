@@ -486,6 +486,8 @@ export interface Props {
   isTimerPhase?: boolean;
   isPlayerTeamServe?: boolean;
   hidePlayerLabels?: boolean;
+  /** PvP-Modus: verhindert, dass Gegner-Figuren beim eigenen Schlag automatisch zum Ziel laufen */
+  disableOpponentAutoMove?: boolean;
 
   courtState?: any;
   gameOver?: boolean;
