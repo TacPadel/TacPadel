@@ -1,4 +1,5 @@
 export type PvpDeadlineHours = 1 | 24;
+export type PvpPace = "live" | "daily";
 export type PvpTargetScore = 7 | 10;
 export type PvpShotQuality = "crit" | "strong" | "solid" | "wobble" | "error";
 
@@ -6,6 +7,13 @@ export const PVP_MIN_TACSCORE = 2000;
 export const PVP_MAX_ACTIVE_MATCHES = 5;
 export const PVP_MAX_STAMINA = 50;
 
+/** Live-Duell Shot-Clock & 2-Strike-Regel */
+export const PVP_LIVE_TURN_SEC = 45;
+export const PVP_LIVE_MAX_STRIKES = 2;
+/** 5 Sekunden Netzpuffer, bevor der wartende Gegner eine Zeitstrafe erzwingen kann */
+export const PVP_LIVE_CLAIM_GRACE_MS = 5000;
+
+export const PVP_PACE_OPTIONS: readonly PvpPace[] = ["live", "daily"] as const;
 export const PVP_DEADLINE_OPTIONS: readonly PvpDeadlineHours[] = [1, 24] as const;
 export const PVP_TARGET_SCORE_OPTIONS: readonly PvpTargetScore[] = [7, 10] as const;
 
