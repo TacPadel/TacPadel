@@ -24,7 +24,12 @@ import {
   upsertPlaybookEntry,
   zoneToBoardCoords,
 } from "../lib/playbook";
-import { PVP_EMOTES, PVP_MAX_STAMINA, type PvpEmoteDef } from "../lib/pvpBalance";
+import {
+  PVP_EMOTES,
+  PVP_LIVE_MAX_STRIKES,
+  PVP_MAX_STAMINA,
+  type PvpEmoteDef,
+} from "../lib/pvpBalance";
 import {
   type PvpMatchRecord,
   type PvpMovePayload,
@@ -40,10 +45,12 @@ import {
 } from "../lib/pvpEngine";
 import {
   type OnlinePlayerPresence,
+  applyLiveTimeoutStrike,
   claimPvpTimeout,
   confirmPvpInterceptSuccess,
   forfeitPvpMatch,
   formatRemainingDeadline,
+  isLiveClaimBufferPassed,
   markPvpInterceptStarted,
   resolvePvpPointAfterFailedDefense,
   sendPvpEmote,
@@ -226,6 +233,7 @@ export default function PvpGameScreen({
   const projection = useMemo(() => projectMatchForViewer(match, myRole), [match, myRole]);
   const projectionRef = useRef(projection);
   projectionRef.current = projection;
+  const isLiveMatch = projection.isLive;
 
   // Merkt sich die letzten echten Gegner-Positionen vor dem Gegner-Abschlag,
   // damit der Gegner nicht schon während live_countdown / ready_to_accept ans Netz vorläuft
@@ -304,7 +312,7 @@ export default function PvpGameScreen({
     flightMs: number;
   } | null>(null);
 
-  // Punkt-/Ergebnis-Overlay (Gewinn, Fehler, verpasster Ball oder Por-3-Crit)
+  // Punkt-/Ergebnis-Overlay (Gewinn, Fehler, verpasster Ball, Strike oder Por-3-Crit)
   const [pointOverlay, setPointOverlay] = useState<PointOverlayState | null>(null);
   const pendingWinOverlayRef = useRef<PointOverlayState | null>(null);
 
@@ -363,12 +371,13 @@ export default function PvpGameScreen({
     [match.id, projection.oppName]
   );
 
-  // Re-Render pro Minute für Deadline-Anzeige
+  // Im Live-Modus sekundengenauer Takt für 45s-Shot-Clock, im 24h-Modus 1× pro Minute
   const [, setClockTick] = useState(0);
   useEffect(() => {
-    const iv = setInterval(() => setClockTick((n) => n + 1), 60000);
+    const intervalMs = isLiveMatch && match.status === "active" ? 1000 : 60000;
+    const iv = setInterval(() => setClockTick((n) => n + 1), intervalMs);
     return () => clearInterval(iv);
-  }, []);
+  }, [isLiveMatch, match.status]);
 
   // =========================================================================
   // 1. REALTIME-SYNC & LIVE ONLINE-STATUS (SUPABASE PRESENCE)
@@ -580,10 +589,11 @@ export default function PvpGameScreen({
     }
   }, [localPhase, projection.mirroredIncomingMove, match, launchInterceptSequence]);
 
-  // Realtime-Abo für Live-Übergänge + zuverlässige Punktgewinn-Banner & Overlays
+  // Realtime-Abo für Live-Übergänge, Live-Strikes + zuverlässige Punktgewinn-Banner & Overlays
   useEffect(() => {
     const unsub = subscribeToPvpMatch(match.id, (updated) => {
       const role = getViewerRole(updated, userId) || "host";
+      const oppRole = role === "host" ? "guest" : "host";
       const prevTurn = lastTurnNumberRef.current;
       const prevScores = lastKnownScoreRef.current;
 
@@ -629,12 +639,44 @@ export default function PvpGameScreen({
         return;
       }
 
+      // Gegner hat unsere abgelaufene Live-Shot-Clock eingefordert (z. B. nach kurzem Netz-Hänger)
+      if (didOppJustScore && updated.last_move?.timeoutStrikeByRole === role) {
+        lastTurnNumberRef.current = updated.turn_number;
+        playSfx("error_net");
+        playSfx("crowd_gasp");
+        const strikeCount = updated.last_move.timeoutStrikeCount || 1;
+        const title =
+          lang === "en"
+            ? `⏱️ SHOT CLOCK EXPIRED (${strikeCount}/${PVP_LIVE_MAX_STRIKES})`
+            : lang === "es"
+            ? `⏱️ TIEMPO AGOTADO (${strikeCount}/${PVP_LIVE_MAX_STRIKES})`
+            : `⏱️ ZEIT ABGELAUFEN (${strikeCount}/${PVP_LIVE_MAX_STRIKES})`;
+        const message =
+          lang === "en"
+            ? `45s shot clock expired – point to ${oppDisplayName}. Warning ${strikeCount}/${PVP_LIVE_MAX_STRIKES}.`
+            : lang === "es"
+            ? `Reloj de 45s agotado – punto para ${oppDisplayName}. Aviso ${strikeCount}/${PVP_LIVE_MAX_STRIKES}.`
+            : `45s Shot-Clock abgelaufen – 1 Punkt für ${oppDisplayName}. Verwarnung ${strikeCount}/${PVP_LIVE_MAX_STRIKES}.`;
+        showFlash(title, "text-red-400", 3200);
+        setPointOverlay({
+          title,
+          message,
+          isSecondServe: false,
+          didIWinPoint: false,
+          nextMatch: updated,
+        });
+        setLocalPhase("point_overlay");
+        return;
+      }
+
       // Punkt gewonnen (egal ob wir oder Gegner danach Aufschlag haben!)
       if (didIJustScore) {
         lastTurnNumberRef.current = updated.turn_number;
         triggerWinHaptic();
         playSfx("crowd_cheer");
 
+        const isOppTimeoutStrike = updated.last_move?.timeoutStrikeByRole === oppRole;
+        const strikeCount = updated.last_move?.timeoutStrikeCount || 1;
         const isMyPor3 = Boolean(
           updated.last_move?.isPor3Crit && updated.last_move.actorRole === role
         );
@@ -643,7 +685,13 @@ export default function PvpGameScreen({
             updated.last_move?.turnResult?.startsWith("error")
         );
 
-        const winTitle = isMyPor3
+        const winTitle = isOppTimeoutStrike
+          ? lang === "en"
+            ? `⏱️ TIME PENALTY (${strikeCount}/${PVP_LIVE_MAX_STRIKES}) • ${myNow}:${oppNow}`
+            : lang === "es"
+            ? `⏱️ PENALIZACIÓN (${strikeCount}/${PVP_LIVE_MAX_STRIKES}) • ${myNow}:${oppNow}`
+            : `⏱️ ZEITSTRAFE GEGNER (${strikeCount}/${PVP_LIVE_MAX_STRIKES}) • ${myNow}:${oppNow}`
+          : isMyPor3
           ? lang === "en"
             ? `💥 POR-3 WINNER! (${myNow}:${oppNow})`
             : lang === "es"
@@ -655,7 +703,13 @@ export default function PvpGameScreen({
           ? `🏆 ¡PUNTO GANADO! (${myNow}:${oppNow})`
           : `🏆 PUNKT GEWONNEN! (${myNow}:${oppNow})`;
 
-        const winMessage = isMyPor3
+        const winMessage = isOppTimeoutStrike
+          ? lang === "en"
+            ? `${oppDisplayName} exceeded the 45s shot clock – point awarded to you!`
+            : lang === "es"
+            ? `${oppDisplayName} superó el reloj de 45s – ¡punto para ti!`
+            : `${oppDisplayName} hat die 45s Shot-Clock überschritten – Punkt für dich!`
+          : isMyPor3
           ? lang === "en"
             ? `Unstoppable Por-3 Smash against ${oppDisplayName}!`
             : lang === "es"
@@ -1009,6 +1063,101 @@ export default function PvpGameScreen({
     frameId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frameId);
   }, [localPhase, projection.mirroredIncomingMove?.timerDurationMs]);
+
+  // =========================================================================
+  // 2b. LIVE-MODE SHOT-CLOCK AUTO-STRIKE (BEI ABLAUF DER EIGENEN 45s-UHR)
+  // =========================================================================
+
+  const deadlineInfo = formatRemainingDeadline(match.turn_deadline_at, lang, isLiveMatch);
+  const liveTimeoutTurnRef = useRef<number>(-1);
+
+  useEffect(() => {
+    if (!isLiveMatch || match.status !== "active" || match.turn_owner !== myRole) return;
+    if (localPhase !== "planning" && localPhase !== "ready_to_accept") return;
+    if (!deadlineInfo.isExpired || isSyncing) return;
+    if (liveTimeoutTurnRef.current === match.turn_number) return;
+
+    liveTimeoutTurnRef.current = match.turn_number;
+    let cancelled = false;
+
+    const triggerOwnStrike = async () => {
+      setIsSyncing(true);
+      setSyncError(null);
+      try {
+        const current = matchRef.current;
+        const updated = await applyLiveTimeoutStrike({
+          match: current,
+          timedOutRole: myRole,
+        });
+        if (cancelled) return;
+
+        lastKnownScoreRef.current = { host: updated.score_host, guest: updated.score_guest };
+        lastTurnNumberRef.current = updated.turn_number;
+        setMatch(updated);
+        playSfx("error_net");
+        playSfx("crowd_gasp");
+
+        const strikeCount =
+          updated.last_move?.timeoutStrikeCount ||
+          (myRole === "host"
+            ? updated.court_state.hostTimeoutStrikes || 1
+            : updated.court_state.guestTimeoutStrikes || 1);
+        const reachedLimit = strikeCount >= PVP_LIVE_MAX_STRIKES || updated.status === "finished";
+        const oppName = projectionRef.current.oppName;
+
+        const title =
+          lang === "en"
+            ? `⏱️ SHOT CLOCK EXPIRED (${strikeCount}/${PVP_LIVE_MAX_STRIKES})`
+            : lang === "es"
+            ? `⏱️ TIEMPO AGOTADO (${strikeCount}/${PVP_LIVE_MAX_STRIKES})`
+            : `⏱️ ZEIT ABGELAUFEN (${strikeCount}/${PVP_LIVE_MAX_STRIKES})`;
+        const message = reachedLimit
+          ? lang === "en"
+            ? `Second timeout – match lost against ${oppName}.`
+            : lang === "es"
+            ? `Segundo aviso de tiempo – partido perdido contra ${oppName}.`
+            : `Zweite Zeitüberschreitung – Matchverlust gegen ${oppName}.`
+          : lang === "en"
+          ? `45s shot clock expired – point to ${oppName}. Warning 1/${PVP_LIVE_MAX_STRIKES} (next timeout loses the match).`
+          : lang === "es"
+          ? `Reloj de 45s agotado – punto para ${oppName}. Aviso 1/${PVP_LIVE_MAX_STRIKES}.`
+          : `45s Shot-Clock abgelaufen – 1 Punkt für ${oppName}. Verwarnung 1/${PVP_LIVE_MAX_STRIKES} (beim nächsten Mal ist das Match verloren).`;
+
+        showFlash(title, "text-red-400", 3200);
+        setPointOverlay({
+          title,
+          message,
+          isSecondServe: false,
+          didIWinPoint: false,
+          nextMatch: updated,
+        });
+        setLocalPhase("point_overlay");
+      } catch {
+        if (!cancelled) {
+          liveTimeoutTurnRef.current = -1;
+          setSyncError(tRef.current("pvp_game_sync_error"));
+        }
+      } finally {
+        if (!cancelled) setIsSyncing(false);
+      }
+    };
+
+    triggerOwnStrike();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isLiveMatch,
+    match.status,
+    match.turn_owner,
+    match.turn_number,
+    myRole,
+    localPhase,
+    deadlineInfo.isExpired,
+    isSyncing,
+    lang,
+    showFlash,
+  ]);
 
   // =========================================================================
   // 3. EIGENEN ANGRIFFS-ZUG PLANEN & SENDEN
@@ -1372,11 +1521,53 @@ export default function PvpGameScreen({
 
   const handleClaimOppTimeout = async () => {
     setIsSyncing(true);
+    setSyncError(null);
     try {
-      const updated = await claimPvpTimeout(matchRef.current.id);
+      const current = matchRef.current;
+      const updated = isLiveMatch
+        ? await applyLiveTimeoutStrike({
+            match: current,
+            timedOutRole: current.turn_owner,
+          })
+        : await claimPvpTimeout(current.id);
+
+      lastKnownScoreRef.current = { host: updated.score_host, guest: updated.score_guest };
+      lastTurnNumberRef.current = updated.turn_number;
       setMatch(updated);
-      if (updated.status === "finished") {
+
+      if (updated.status === "finished" || updated.status === "abandoned") {
+        triggerWinHaptic();
+        playSfx("crowd_cheer");
         setLocalPhase("match_over");
+      } else if (isLiveMatch && updated.last_move?.timeoutStrikeByRole) {
+        const strikeCount = updated.last_move.timeoutStrikeCount || 1;
+        const myNow = myRole === "host" ? updated.score_host : updated.score_guest;
+        const oppNow = myRole === "host" ? updated.score_guest : updated.score_host;
+        triggerWinHaptic();
+        playSfx("crowd_cheer");
+
+        const title =
+          lang === "en"
+            ? `⏱️ TIME PENALTY (${strikeCount}/${PVP_LIVE_MAX_STRIKES}) • ${myNow}:${oppNow}`
+            : lang === "es"
+            ? `⏱️ PENALIZACIÓN (${strikeCount}/${PVP_LIVE_MAX_STRIKES}) • ${myNow}:${oppNow}`
+            : `⏱️ ZEITSTRAFE GEGNER (${strikeCount}/${PVP_LIVE_MAX_STRIKES}) • ${myNow}:${oppNow}`;
+        const message =
+          lang === "en"
+            ? `${projectionRef.current.oppName} exceeded the 45s shot clock – point awarded to you!`
+            : lang === "es"
+            ? `${projectionRef.current.oppName} superó el reloj de 45s – ¡punto para ti!`
+            : `${projectionRef.current.oppName} hat die 45s Shot-Clock überschritten – Punkt für dich!`;
+
+        showFlash(title, "text-emerald-400", 3000);
+        setPointOverlay({
+          title,
+          message,
+          isSecondServe: false,
+          didIWinPoint: true,
+          nextMatch: updated,
+        });
+        setLocalPhase("point_overlay");
       }
     } catch {
       setSyncError(t("pvp_game_sync_error"));
@@ -1406,8 +1597,9 @@ export default function PvpGameScreen({
   const isOppLiveHere = oppPresence?.activeMatchId === match.id;
   const isOppOnline = Boolean(oppPresence);
 
-  const deadlineInfo = formatRemainingDeadline(match.turn_deadline_at, lang);
-  const canClaimTimeout = localPhase === "waiting_opponent" && deadlineInfo.isExpired;
+  const canClaimTimeout =
+    localPhase === "waiting_opponent" &&
+    (isLiveMatch ? isLiveClaimBufferPassed(match.turn_deadline_at) : deadlineInfo.isExpired);
 
   // Positionen für ScenarioCourt3D
   const renderedPositions = useMemo(() => {
@@ -1581,12 +1773,31 @@ export default function PvpGameScreen({
     else if (canSubmit) handleSubmitAttack();
   };
 
+  // Klarer Warte-Hinweis für Live-Duell vs. 24h-Duell
+  const waitingSubHint = isLiveMatch
+    ? match.turn_phase === "awaiting_intercept"
+      ? lang === "en"
+        ? `${projection.oppName} is receiving your shot...`
+        : lang === "es"
+        ? `${projection.oppName} está recibiendo tu golpe...`
+        : `${projection.oppName} nimmt deinen Ball an...`
+      : lang === "en"
+      ? `${projection.oppName} is planning the next shot...`
+      : lang === "es"
+      ? `${projection.oppName} está planeando su golpe...`
+      : `${projection.oppName} plant seinen Schlag...`
+    : isOppLiveHere
+    ? t("pvp_game_opp_live_hint").replace("{name}", projection.oppName)
+    : isOppOnline
+    ? t("pvp_game_opp_online_hint").replace("{name}", projection.oppName)
+    : t("pvp_game_opp_offline_hint").replace("{name}", projection.oppName);
+
   return (
     <div
       className="w-full flex-1 flex flex-col bg-[#050b18] rounded-2xl border border-cyan-900/50 shadow-2xl select-none text-slate-200 relative overflow-hidden"
       style={{ height: "calc(100dvh - 120px)", minHeight: "640px" }}
     >
-      {/* KOMPAKTE PVP-TOPBAR (ONLINE-STATUS, SCORE, FRIST & AUFGEBEN) */}
+      {/* KOMPAKTE PVP-TOPBAR (ONLINE-STATUS, LIVE SHOT-CLOCK, SCORE & AUFGEBEN) */}
       <div className="px-3 py-2 bg-[#040915] border-b border-slate-800 flex items-center justify-between gap-2 z-40 shrink-0">
         <button
           onClick={onExitToLobby}
@@ -1595,8 +1806,8 @@ export default function PvpGameScreen({
           ← {t("pvp_game_back")}
         </button>
 
-        <div className="flex items-center gap-2 min-w-0">
-          <span className="text-xs font-black text-white truncate max-w-[95px] sm:max-w-[140px]">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span className="text-xs font-black text-white truncate max-w-[85px] sm:max-w-[130px]">
             vs. {projection.oppName}
           </span>
           {oppId && (
@@ -1627,7 +1838,20 @@ export default function PvpGameScreen({
           )}
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
+          {isLiveMatch && match.status === "active" && !isTimerPhase && (
+            <span
+              className={`px-1.5 py-0.5 rounded border text-[9px] font-black tracking-wider ${
+                deadlineInfo.isUrgent
+                  ? "bg-red-950/70 border-red-500/70 text-red-300 animate-pulse"
+                  : match.turn_owner === myRole
+                  ? "bg-amber-500/20 border-amber-400/60 text-amber-200"
+                  : "bg-slate-900 border-slate-700 text-slate-300"
+              }`}
+            >
+              ⚡ {deadlineInfo.label}
+            </span>
+          )}
           <span className="text-xs font-black text-cyan-300 tracking-wider">
             {projection.myScore}:{projection.oppScore}
           </span>
@@ -1836,6 +2060,15 @@ export default function PvpGameScreen({
                 <p className="text-xs text-slate-300 leading-relaxed">
                   {t("pvp_game_incoming_desc")}
                 </p>
+                {isLiveMatch && (
+                  <div
+                    className={`text-xs font-black uppercase tracking-widest ${
+                      deadlineInfo.isUrgent ? "text-red-400 animate-pulse" : "text-amber-300"
+                    }`}
+                  >
+                    ⚡ Shot-Clock: {deadlineInfo.label}
+                  </div>
+                )}
                 <button
                   disabled={isSyncing}
                   onClick={() => launchInterceptSequence(match)}
@@ -1908,7 +2141,7 @@ export default function PvpGameScreen({
             userTeamName={projection.myName}
             activeAiProfile={syntheticOppProfile}
             targetScore={match.settings?.targetScore || 7}
-            matchTitle={`PvP ${match.settings?.targetScore || 7}P`}
+            matchTitle={`PvP ${isLiveMatch ? "LIVE" : "24h"} ${match.settings?.targetScore || 7}P`}
           />
         </div>
       </div>
@@ -1920,6 +2153,7 @@ export default function PvpGameScreen({
             <div className="flex flex-col text-center sm:text-left">
               <span className="text-xs font-black uppercase tracking-widest text-purple-300">
                 {t("pvp_game_waiting_guest_title")} • {match.invite_code}
+                {isLiveMatch ? " • ⚡ LIVE 45s" : ""}
               </span>
               <span className="text-[10px] text-slate-400">{t("pvp_game_waiting_guest_desc")}</span>
             </div>
@@ -1938,25 +2172,27 @@ export default function PvpGameScreen({
               <div className="flex items-center gap-2 min-w-0">
                 <div className="w-3.5 h-3.5 rounded-full border-t-2 border-cyan-400 animate-spin shrink-0" />
                 <div className="flex flex-col min-w-0">
-                  <span className="text-[11px] font-black uppercase tracking-wider text-cyan-300 truncate">
-                    {t("pvp_game_waiting_opp_turn").replace("{name}", projection.oppName)}
-                  </span>
-                  <span className="text-[9px] text-slate-400 truncate">
-                    {isOppLiveHere
-                      ? t("pvp_game_opp_live_hint").replace("{name}", projection.oppName)
-                      : isOppOnline
-                      ? t("pvp_game_opp_online_hint").replace("{name}", projection.oppName)
-                      : t("pvp_game_opp_offline_hint").replace("{name}", projection.oppName)}
-                  </span>
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="text-[11px] font-black uppercase tracking-wider text-cyan-300 truncate">
+                      {t("pvp_game_waiting_opp_turn").replace("{name}", projection.oppName)}
+                    </span>
+                    {isLiveMatch && projection.oppTimeoutStrikes > 0 && (
+                      <span className="text-[8px] font-black uppercase px-1.5 py-0.5 rounded bg-red-950/60 border border-red-500/50 text-red-300 shrink-0">
+                        ⚠️ {projection.oppTimeoutStrikes}/{PVP_LIVE_MAX_STRIKES}
+                      </span>
+                    )}
+                  </div>
+                  <span className="text-[9px] text-slate-400 truncate">{waitingSubHint}</span>
                 </div>
               </div>
 
               <span
                 className={`text-[10px] font-black uppercase tracking-wider shrink-0 ${
-                  deadlineInfo.isUrgent ? "text-red-400" : "text-amber-300"
+                  deadlineInfo.isUrgent ? "text-red-400 animate-pulse" : "text-amber-300"
                 }`}
               >
-                ⏱️ {deadlineInfo.label}
+                {isLiveMatch ? "⚡ " : "⏱️ "}
+                {deadlineInfo.label}
               </span>
             </div>
 
@@ -1966,7 +2202,13 @@ export default function PvpGameScreen({
                 onClick={handleClaimOppTimeout}
                 className="w-full py-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-black font-black text-[10px] uppercase tracking-widest active:scale-95 transition-all"
               >
-                🏆 {t("pvp_btn_claim_timeout")}
+                {isLiveMatch
+                  ? lang === "en"
+                    ? "⏱️ Claim Time Penalty (+1 Point)"
+                    : lang === "es"
+                    ? "⏱️ Reclamar penalización (+1 punto)"
+                    : "⏱️ Zeitstrafe einfordern (+1 Punkt)"
+                  : `🏆 ${t("pvp_btn_claim_timeout")}`}
               </button>
             )}
           </div>
@@ -2031,7 +2273,13 @@ export default function PvpGameScreen({
                   </span>
                 )}
 
-                {match.settings?.equalizedGear && (
+                {isLiveMatch && localPhase === "planning" && projection.myTimeoutStrikes > 0 && (
+                  <span className="text-[8px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded bg-red-950/60 border border-red-500/60 text-red-300 shrink-0">
+                    ⚠️ {projection.myTimeoutStrikes}/{PVP_LIVE_MAX_STRIKES}
+                  </span>
+                )}
+
+                {match.settings?.equalizedGear && !isLiveMatch && (
                   <span className="hidden sm:inline-block text-[8px] font-black uppercase tracking-wider px-2 py-0.5 rounded bg-cyan-950/40 border border-cyan-500/30 text-cyan-300">
                     {t("pvp_game_equalized_badge")}
                   </span>
