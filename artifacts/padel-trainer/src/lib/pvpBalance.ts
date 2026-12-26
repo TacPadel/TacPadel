@@ -7,15 +7,17 @@ export const PVP_MIN_TACSCORE = 2000;
 export const PVP_MAX_ACTIVE_MATCHES = 5;
 export const PVP_MAX_STAMINA = 50;
 
-/** Live-Duell Shot-Clock & 2-Strike-Regel */
-export const PVP_LIVE_TURN_SEC = 45;
-export const PVP_LIVE_MAX_STRIKES = 2;
-/** 5 Sekunden Netzpuffer, bevor der wartende Gegner eine Zeitstrafe erzwingen kann */
-export const PVP_LIVE_CLAIM_GRACE_MS = 5000;
-
-export const PVP_PACE_OPTIONS: readonly PvpPace[] = ["live", "daily"] as const;
 export const PVP_DEADLINE_OPTIONS: readonly PvpDeadlineHours[] = [1, 24] as const;
+export const PVP_PACE_OPTIONS: readonly PvpPace[] = ["live", "daily"] as const;
 export const PVP_TARGET_SCORE_OPTIONS: readonly PvpTargetScore[] = [7, 10] as const;
+
+/** Live-Duell Shot-Clock & 2-Strike-Schutz gegen kurze Netz-Hänger */
+export const PVP_LIVE_TURN_LIMIT_SEC = 45;
+export const PVP_DAILY_TURN_LIMIT_SEC = 24 * 60 * 60;
+/** 5s Puffer bevor der wartende Gegner den Strike einfordern darf (verhindert Race-Conditions) */
+export const PVP_LIVE_CLAIM_BUFFER_SEC = 5;
+/** 1. Zeitablauf = 1 Punkt für Gegner, 2. Zeitablauf = Matchverlust */
+export const PVP_LIVE_MAX_STRIKES = 2;
 
 /** Zeitpuffer beim Anti-Reload-Check, damit kleine Netzwerklatenzen nicht bestraft werden */
 export const PVP_INTERCEPT_RELOAD_GRACE_MS = 2800;
