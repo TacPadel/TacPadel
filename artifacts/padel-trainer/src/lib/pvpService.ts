@@ -1,8 +1,12 @@
 import { supabase } from "./supabase";
 import {
+  PVP_DAILY_TURN_LIMIT_SEC,
+  PVP_LIVE_CLAIM_BUFFER_SEC,
+  PVP_LIVE_MAX_STRIKES,
+  PVP_LIVE_TURN_LIMIT_SEC,
   PVP_MAX_ACTIVE_MATCHES,
   PVP_MIN_TACSCORE,
-  type PvpDeadlineHours,
+  type PvpPace,
 } from "./pvpBalance";
 import {
   type PvpCourtState,
@@ -18,8 +22,11 @@ import {
   computeDeadlineIso,
   createInitialPvpStamina,
   generatePvpInviteCode,
+  getMatchPace,
   getOppositeRole,
   getPvpServerInfo,
+  getTimeoutStrikes,
+  isLivePvpMatch,
   isMatchWon,
 } from "./pvpEngine";
 
@@ -80,7 +87,7 @@ export async function fetchMyPvpMatches(userId: string): Promise<PvpMatchRecord[
 
 export async function fetchOpenPvpMatches(
   userId: string,
-  deadlineFilter?: PvpDeadlineHours | "all"
+  paceFilter?: PvpPace | "all"
 ): Promise<PvpMatchRecord[]> {
   assertOnline();
 
@@ -96,8 +103,8 @@ export async function fetchOpenPvpMatches(
   if (error) throw mapSupabaseRpcError(error);
   const rows = (data || []) as PvpMatchRecord[];
 
-  if (deadlineFilter && deadlineFilter !== "all") {
-    return rows.filter((m) => m.settings?.deadlineHours === deadlineFilter);
+  if (paceFilter && paceFilter !== "all") {
+    return rows.filter((m) => getMatchPace(m.settings) === paceFilter);
   }
   return rows;
 }
@@ -150,14 +157,35 @@ export function countMyPendingPvpTurns(matches: PvpMatchRecord[], userId: string
 
 export function formatRemainingDeadline(
   deadlineIso: string,
-  lang: "de" | "en" | "es" = "de"
-): { label: string; isExpired: boolean; isUrgent: boolean } {
+  lang: "de" | "en" | "es" = "de",
+  isLive: boolean = false
+): { label: string; remainingSec: number; isExpired: boolean; isUrgent: boolean } {
   const diffMs = new Date(deadlineIso).getTime() - Date.now();
   if (isNaN(diffMs) || diffMs <= 0) {
     return {
-      label: lang === "en" ? "Expired" : lang === "es" ? "Expirado" : "Abgelaufen",
+      label: isLive
+        ? "00:00"
+        : lang === "en"
+        ? "Expired"
+        : lang === "es"
+        ? "Expirado"
+        : "Abgelaufen",
+      remainingSec: 0,
       isExpired: true,
       isUrgent: true,
+    };
+  }
+
+  const remainingSec = Math.ceil(diffMs / 1000);
+
+  if (isLive) {
+    const mins = Math.floor(remainingSec / 60);
+    const secs = remainingSec % 60;
+    return {
+      label: `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`,
+      remainingSec,
+      isExpired: false,
+      isUrgent: remainingSec <= 10,
     };
   }
 
@@ -167,6 +195,7 @@ export function formatRemainingDeadline(
   if (totalMin < 60) {
     return {
       label: `${totalMin} min`,
+      remainingSec,
       isExpired: false,
       isUrgent,
     };
@@ -177,9 +206,17 @@ export function formatRemainingDeadline(
   const hUnit = lang === "en" ? "h" : lang === "es" ? "h" : "Std.";
   return {
     label: mins > 0 && hours < 3 ? `${hours}${hUnit} ${mins}m` : `${hours} ${hUnit}`,
+    remainingSec,
     isExpired: false,
     isUrgent: false,
   };
+}
+
+/** Prüft, ob im Live-Modus der 5-Sekunden-Netzwerkpuffer nach Ablauf der 45s-Uhr verstrichen ist */
+export function isLiveClaimBufferPassed(deadlineIso: string): boolean {
+  const deadlineMs = new Date(deadlineIso).getTime();
+  if (isNaN(deadlineMs)) return false;
+  return Date.now() >= deadlineMs + PVP_LIVE_CLAIM_BUFFER_SEC * 1000;
 }
 
 // ============================================================================
@@ -212,9 +249,12 @@ export async function createPvpMatch(params: {
     throw new PvpServiceError("MAX_ACTIVE_MATCHES");
   }
 
+  const pace: PvpPace = params.settings.pace === "live" ? "live" : "daily";
   const normalizedSettings: PvpSettings = {
     targetScore: params.settings.targetScore === 10 ? 10 : 7,
-    deadlineHours: params.settings.deadlineHours === 1 ? 1 : 24,
+    deadlineHours: pace === "live" ? 1 : 24,
+    pace,
+    turnLimitSec: pace === "live" ? PVP_LIVE_TURN_LIMIT_SEC : PVP_DAILY_TURN_LIMIT_SEC,
     profiMode: Boolean(params.settings.profiMode),
     staminaEnabled: params.settings.staminaEnabled !== false,
     // Stufe 1 (friendly/open): Stats immer angeglichen; erst ab Ranked (Stufe 2) zählt Equipment
@@ -223,7 +263,8 @@ export async function createPvpMatch(params: {
 
   const initialCourt = buildInitialPointCourtState(0);
   const initialStamina = createInitialPvpStamina();
-  const initialDeadline = computeDeadlineIso(normalizedSettings.deadlineHours);
+  // Solange der Raum noch auf einen Gast wartet, darf er nicht nach 45s ablaufen
+  const initialDeadline = computeDeadlineIso(24);
 
   // Bis zu 5 Versuche falls ein 4-stelliger Zufallscode bereits belegt ist
   for (let attempt = 0; attempt < 5; attempt++) {
@@ -278,7 +319,23 @@ export async function joinPvpMatchByCode(params: {
   });
 
   if (error) throw mapSupabaseRpcError(error);
-  return data as PvpMatchRecord;
+  const joined = data as PvpMatchRecord;
+
+  // Bei Live-Duellen die erste Shot-Clock direkt auf 45s setzen (ohne den SQL-RPC anfassen zu müssen)
+  if (isLivePvpMatch(joined.settings)) {
+    const liveDeadline = computeDeadlineIso(joined.settings);
+    const { data: synced } = await supabase
+      .from("pvp_matches")
+      .update({ turn_deadline_at: liveDeadline })
+      .eq("id", joined.id)
+      .eq("turn_number", joined.turn_number)
+      .select("*")
+      .maybeSingle();
+
+    if (synced) return synced as PvpMatchRecord;
+  }
+
+  return joined;
 }
 
 export async function cancelWaitingPvpMatch(matchId: string): Promise<void> {
@@ -293,7 +350,7 @@ export async function cancelWaitingPvpMatch(matchId: string): Promise<void> {
 }
 
 // ============================================================================
-// 3. SPIELZÜGE, ANTI-RELOAD-LOCK & PUNKT-ABSCHLUSS
+// 3. SPIELZÜGE, ANTI-RELOAD-LOCK, LIVE-STRIKES & PUNKT-ABSCHLUSS
 // ============================================================================
 
 /**
@@ -312,16 +369,25 @@ export async function submitPvpAttackMove(params: {
 
   const { match, actorRole, move, updatedStamina } = params;
   const oppRole = getOppositeRole(actorRole);
-  const deadlineHours = match.settings?.deadlineHours || 24;
   const nextTurnNumber = match.turn_number + 1;
+  const strikes = getTimeoutStrikes(match.court_state);
+  const strikeMeta = {
+    hostTimeoutStrikes: strikes.host,
+    guestTimeoutStrikes: strikes.guest,
+  };
+  const cleanMove: PvpMovePayload = {
+    ...move,
+    timeoutStrikeByRole: null,
+    timeoutStrikeCount: null,
+  };
 
-  const isError = Boolean(move.turnResult && move.turnResult.startsWith("error"));
-  const isFirstServeFault = isError && move.shot === "AUFSCHLAG" && match.serve_number === 1;
+  const isError = Boolean(cleanMove.turnResult && cleanMove.turnResult.startsWith("error"));
+  const isFirstServeFault = isError && cleanMove.shot === "AUFSCHLAG" && match.serve_number === 1;
 
   // Fall A: 1. Aufschlagfehler -> sofort 2. Aufschlag durch denselben Spieler
   if (isFirstServeFault) {
     const totalPts = match.score_host + match.score_guest;
-    const resetCourt = buildInitialPointCourtState(totalPts);
+    const resetCourt = buildInitialPointCourtState(totalPts, strikeMeta);
 
     const { data, error } = await supabase
       .from("pvp_matches")
@@ -332,8 +398,8 @@ export async function submitPvpAttackMove(params: {
         turn_number: nextTurnNumber,
         court_state: resetCourt,
         stamina_state: updatedStamina,
-        last_move: move,
-        turn_deadline_at: computeDeadlineIso(deadlineHours),
+        last_move: cleanMove,
+        turn_deadline_at: computeDeadlineIso(match.settings),
       })
       .eq("id", match.id)
       .eq("turn_number", match.turn_number)
@@ -356,7 +422,7 @@ export async function submitPvpAttackMove(params: {
 
     const nextTotal = newHostScore + newGuestScore;
     const nextServer = getPvpServerInfo(nextTotal);
-    const nextCourt = buildInitialPointCourtState(nextTotal);
+    const nextCourt = buildInitialPointCourtState(nextTotal, strikeMeta);
     const nextStamina = match.settings?.staminaEnabled
       ? applyPointEndStaminaRegen(updatedStamina)
       : updatedStamina;
@@ -375,8 +441,8 @@ export async function submitPvpAttackMove(params: {
         turn_number: nextTurnNumber,
         court_state: nextCourt,
         stamina_state: nextStamina,
-        last_move: move,
-        turn_deadline_at: computeDeadlineIso(deadlineHours),
+        last_move: cleanMove,
+        turn_deadline_at: computeDeadlineIso(match.settings),
       })
       .eq("id", match.id)
       .eq("turn_number", match.turn_number)
@@ -391,11 +457,11 @@ export async function submitPvpAttackMove(params: {
   const nextCourt: PvpCourtState = {
     ...match.court_state,
     ...(actorRole === "host"
-      ? { hostYou: move.actorYouRun, hostPartner: move.actorPartnerRun }
-      : { guestYou: move.actorYouRun, guestPartner: move.actorPartnerRun }),
+      ? { hostYou: cleanMove.actorYouRun, hostPartner: cleanMove.actorPartnerRun }
+      : { guestYou: cleanMove.actorYouRun, guestPartner: cleanMove.actorPartnerRun }),
     ballOwner: actorRole,
-    ballZone: move.fromZone,
-    ballType: move.shot,
+    ballZone: cleanMove.fromZone,
+    ballType: cleanMove.shot,
   };
 
   const { data, error } = await supabase
@@ -406,8 +472,8 @@ export async function submitPvpAttackMove(params: {
       turn_number: nextTurnNumber,
       court_state: nextCourt,
       stamina_state: updatedStamina,
-      last_move: { ...move, interceptStartedAt: null },
-      turn_deadline_at: computeDeadlineIso(deadlineHours),
+      last_move: { ...cleanMove, interceptStartedAt: null },
+      turn_deadline_at: computeDeadlineIso(match.settings),
     })
     .eq("id", match.id)
     .eq("turn_number", match.turn_number)
@@ -447,7 +513,7 @@ export async function markPvpInterceptStarted(match: PvpMatchRecord): Promise<Pv
 
 /**
  * Sichert ein erfolgreiches Abfangen sofort in der DB (`turn_phase = 'planning'`).
- * So kann der Spieler nach dem Fangen auch kurz pausieren, ohne dass Anti-Reload auslöst.
+ * Im Live-Modus startet danach direkt eine frische 45s-Shot-Clock für die Schlagplanung.
  */
 export async function confirmPvpInterceptSuccess(params: {
   match: PvpMatchRecord;
@@ -476,14 +542,20 @@ export async function confirmPvpInterceptSuccess(params: {
     ? { ...match.last_move, interceptStartedAt: null }
     : null;
 
+  const updatePayload: Record<string, any> = {
+    turn_phase: "planning",
+    court_state: nextCourt,
+    stamina_state: updatedStamina,
+    last_move: clearedMove,
+  };
+
+  if (isLivePvpMatch(match.settings)) {
+    updatePayload.turn_deadline_at = computeDeadlineIso(match.settings);
+  }
+
   const { data, error } = await supabase
     .from("pvp_matches")
-    .update({
-      turn_phase: "planning",
-      court_state: nextCourt,
-      stamina_state: updatedStamina,
-      last_move: clearedMove,
-    })
+    .update(updatePayload)
     .eq("id", match.id)
     .eq("turn_number", match.turn_number)
     .select("*")
@@ -506,8 +578,12 @@ export async function resolvePvpPointAfterFailedDefense(params: {
 
   const { match, defenderRole, reason } = params;
   const attackerRole = getOppositeRole(defenderRole);
-  const deadlineHours = match.settings?.deadlineHours || 24;
   const targetScore = match.settings?.targetScore || 7;
+  const strikes = getTimeoutStrikes(match.court_state);
+  const strikeMeta = {
+    hostTimeoutStrikes: strikes.host,
+    guestTimeoutStrikes: strikes.guest,
+  };
 
   const newHostScore = match.score_host + (attackerRole === "host" ? 1 : 0);
   const newGuestScore = match.score_guest + (attackerRole === "guest" ? 1 : 0);
@@ -518,7 +594,7 @@ export async function resolvePvpPointAfterFailedDefense(params: {
 
   const nextTotal = newHostScore + newGuestScore;
   const nextServer = getPvpServerInfo(nextTotal);
-  const nextCourt = buildInitialPointCourtState(nextTotal);
+  const nextCourt = buildInitialPointCourtState(nextTotal, strikeMeta);
   const nextStamina = match.settings?.staminaEnabled
     ? applyPointEndStaminaRegen(match.stamina_state)
     : match.stamina_state;
@@ -537,6 +613,8 @@ export async function resolvePvpPointAfterFailedDefense(params: {
         ...match.last_move,
         title: resolvedTitle,
         interceptStartedAt: null,
+        timeoutStrikeByRole: null,
+        timeoutStrikeCount: null,
       }
     : null;
 
@@ -555,7 +633,7 @@ export async function resolvePvpPointAfterFailedDefense(params: {
       court_state: nextCourt,
       stamina_state: nextStamina,
       last_move: updatedMove,
-      turn_deadline_at: computeDeadlineIso(deadlineHours),
+      turn_deadline_at: computeDeadlineIso(match.settings),
     })
     .eq("id", match.id)
     .eq("turn_number", match.turn_number)
@@ -564,6 +642,112 @@ export async function resolvePvpPointAfterFailedDefense(params: {
 
   if (error) throw mapSupabaseRpcError(error);
   return data as PvpMatchRecord;
+}
+
+/**
+ * Live-Duell 2-Strike-Regel bei abgelaufener 45s-Shot-Clock:
+ * - Strike 1/2: 1 Punkt für den Gegner, nächster Punkt startet mit frischen 45s (fair bei kurzen Netz-Hängern)
+ * - Strike 2/2: Matchverlust durch Zeitablauf
+ * Optimistic Lock (`turn_number`) verhindert doppelte Ausführung, falls beide Clients gleichzeitig auslösen.
+ */
+export async function applyLiveTimeoutStrike(params: {
+  match: PvpMatchRecord;
+  timedOutRole: PvpRole;
+}): Promise<PvpMatchRecord> {
+  assertOnline();
+
+  const { match, timedOutRole } = params;
+  const winnerRole = getOppositeRole(timedOutRole);
+  const currentStrikes = getTimeoutStrikes(match.court_state);
+  const nextStrikeCount =
+    (timedOutRole === "host" ? currentStrikes.host : currentStrikes.guest) + 1;
+
+  const updatedStrikes = {
+    hostTimeoutStrikes: timedOutRole === "host" ? nextStrikeCount : currentStrikes.host,
+    guestTimeoutStrikes: timedOutRole === "guest" ? nextStrikeCount : currentStrikes.guest,
+  };
+
+  const newHostScore = match.score_host + (winnerRole === "host" ? 1 : 0);
+  const newGuestScore = match.score_guest + (winnerRole === "guest" ? 1 : 0);
+  const targetScore = match.settings?.targetScore || 7;
+
+  const reachedMaxStrikes = nextStrikeCount >= PVP_LIVE_MAX_STRIKES;
+  const hostWonByScore = isMatchWon(newHostScore, newGuestScore, targetScore);
+  const guestWonByScore = isMatchWon(newGuestScore, newHostScore, targetScore);
+  const matchFinished = reachedMaxStrikes || hostWonByScore || guestWonByScore;
+
+  const finalWinner: PvpRole | null = matchFinished
+    ? reachedMaxStrikes
+      ? winnerRole
+      : hostWonByScore
+      ? "host"
+      : "guest"
+    : null;
+
+  const nextTotal = newHostScore + newGuestScore;
+  const nextServer = getPvpServerInfo(nextTotal);
+  const nextCourt = buildInitialPointCourtState(nextTotal, updatedStrikes);
+  const nextStamina = match.settings?.staminaEnabled
+    ? applyPointEndStaminaRegen(match.stamina_state)
+    : match.stamina_state;
+
+  const strikeMove: PvpMovePayload = {
+    turnNumber: match.turn_number + 1,
+    actorRole: timedOutRole,
+    hitterSlot: "you",
+    shot: "TIMEOUT",
+    fromZone: match.court_state.ballZone || "C2",
+    targetZone: "C2",
+    actorYouRun: timedOutRole === "host" ? match.court_state.hostYou : match.court_state.guestYou,
+    actorPartnerRun:
+      timedOutRole === "host" ? match.court_state.hostPartner : match.court_state.guestPartner,
+    quality: "error",
+    isCrit: false,
+    isPor3Crit: false,
+    turnResult: "error_out",
+    outcome: "error",
+    timerDurationMs: 0,
+    flightDurationMs: 0,
+    title: `⏱️ SHOT-CLOCK (${nextStrikeCount}/${PVP_LIVE_MAX_STRIKES})`,
+    message: reachedMaxStrikes
+      ? "Zweite Zeitüberschreitung – Matchverlust durch Zeitablauf."
+      : "45s abgelaufen – 1 Punkt für den Gegner (Verwarnung 1/2).",
+    interceptStartedAt: null,
+    timeoutStrikeByRole: timedOutRole,
+    timeoutStrikeCount: nextStrikeCount,
+    emoteId: null,
+    createdAt: new Date().toISOString(),
+  };
+
+  const { data, error } = await supabase
+    .from("pvp_matches")
+    .update({
+      score_host: newHostScore,
+      score_guest: newGuestScore,
+      serve_number: 1,
+      status: matchFinished ? "finished" : "active",
+      winner_role: finalWinner,
+      end_reason: matchFinished ? (reachedMaxStrikes ? "timeout" : "score") : null,
+      turn_owner: nextServer.serverRole,
+      turn_phase: "planning",
+      turn_number: match.turn_number + 1,
+      court_state: nextCourt,
+      stamina_state: nextStamina,
+      last_move: strikeMove,
+      turn_deadline_at: computeDeadlineIso(match.settings),
+    })
+    .eq("id", match.id)
+    .eq("turn_number", match.turn_number)
+    .eq("status", "active")
+    .select("*")
+    .maybeSingle();
+
+  if (error) throw mapSupabaseRpcError(error);
+  if (data) return data as PvpMatchRecord;
+
+  // Falls der andere Client Millisekunden schneller war, den aktuellen DB-Stand sauber zurückgeben
+  const fresh = await fetchPvpMatchById(match.id);
+  return fresh || match;
 }
 
 export async function sendPvpEmote(
