@@ -3,11 +3,13 @@ import { motion } from "framer-motion";
 import { useTranslation } from "../lib/i18n";
 import { useOnlineStatus } from "../lib/useOnlineStatus";
 import {
-  PVP_DEADLINE_OPTIONS,
+  PVP_DAILY_TURN_LIMIT_SEC,
+  PVP_LIVE_TURN_LIMIT_SEC,
   PVP_MAX_ACTIVE_MATCHES,
   PVP_MIN_TACSCORE,
+  PVP_PACE_OPTIONS,
   PVP_TARGET_SCORE_OPTIONS,
-  type PvpDeadlineHours,
+  type PvpPace,
   type PvpTargetScore,
 } from "../lib/pvpBalance";
 import {
@@ -15,10 +17,12 @@ import {
   type PvpMatchRecord,
   type PvpStatsRecord,
   getViewerRole,
+  isLivePvpMatch,
 } from "../lib/pvpEngine";
 import {
   type OnlinePlayerPresence,
   PvpServiceError,
+  applyLiveTimeoutStrike,
   cancelWaitingPvpMatch,
   claimPvpTimeout,
   createPvpMatch,
@@ -26,6 +30,7 @@ import {
   fetchOpenPvpMatches,
   fetchPvpStats,
   formatRemainingDeadline,
+  isLiveClaimBufferPassed,
   joinPvpMatchByCode,
   subscribeToMyPvpMatches,
   subscribeToPvpPresence,
@@ -43,6 +48,21 @@ interface PvpLobbyModalProps {
 
 type LobbyTab = "matches" | "create" | "join";
 type OnlinePresenceMap = Map<string, OnlinePlayerPresence>;
+
+function paceLabel(pace: PvpPace, lang: "de" | "en" | "es"): string {
+  if (pace === "live") {
+    return lang === "en"
+      ? "Live (45s)"
+      : lang === "es"
+      ? "En vivo (45s)"
+      : "Live (45s)";
+  }
+  return lang === "en" ? "24h Duel" : lang === "es" ? "Duelo 24h" : "24h-Duell";
+}
+
+function paceShortBadge(isLive: boolean): string {
+  return isLive ? "⚡ LIVE 45s" : "☀️ 24h";
+}
 
 export default function PvpLobbyModal({
   onClose,
@@ -69,7 +89,7 @@ export default function PvpLobbyModal({
 
   // Create-Formular
   const [createMode, setCreateMode] = useState<PvpMatchMode>("friendly");
-  const [deadlineHours, setDeadlineHours] = useState<PvpDeadlineHours>(24);
+  const [pace, setPace] = useState<PvpPace>("live");
   const [targetScore, setTargetScore] = useState<PvpTargetScore>(7);
   const [profiMode, setProfiMode] = useState<boolean>(false);
   const [staminaEnabled, setStaminaEnabled] = useState<boolean>(true);
@@ -78,14 +98,21 @@ export default function PvpLobbyModal({
   // Join-Formular
   const [joinCode, setJoinCode] = useState<string>(initialJoinCode || "");
   const [isJoining, setIsJoining] = useState<boolean>(false);
-  const [openFilter, setOpenFilter] = useState<"all" | PvpDeadlineHours>("all");
+  const [openFilter, setOpenFilter] = useState<"all" | PvpPace>("all");
 
-  // Re-Render jede Minute, damit Restzeiten aktuell bleiben
+  // Im Live-Modus sekundengenauer Re-Render, sonst 1× pro Minute
+  const hasActiveLiveMatch = useMemo(
+    () => myMatches.some((m) => m.status === "active" && isLivePvpMatch(m.settings)),
+    [myMatches]
+  );
   const [, setClockTick] = useState(0);
   useEffect(() => {
-    const interval = setInterval(() => setClockTick((n) => n + 1), 60000);
+    const interval = setInterval(
+      () => setClockTick((n) => n + 1),
+      hasActiveLiveMatch ? 1000 : 60000
+    );
     return () => clearInterval(interval);
-  }, []);
+  }, [hasActiveLiveMatch]);
 
   // Stabile Ref für t verhindert Endlos-Re-Fetches bei wechselnder Funktions-Referenz
   const tRef = useRef(t);
@@ -250,7 +277,9 @@ export default function PvpLobbyModal({
         mode: createMode,
         settings: {
           targetScore,
-          deadlineHours,
+          deadlineHours: pace === "live" ? 1 : 24,
+          pace,
+          turnLimitSec: pace === "live" ? PVP_LIVE_TURN_LIMIT_SEC : PVP_DAILY_TURN_LIMIT_SEC,
           profiMode,
           staminaEnabled,
           equalizedGear: true,
@@ -301,11 +330,15 @@ export default function PvpLobbyModal({
     }
   };
 
-  const handleClaimTimeout = async (matchId: string) => {
-    setBusyActionId(matchId);
+  const handleClaimTimeout = async (m: PvpMatchRecord) => {
+    setBusyActionId(m.id);
     setErrorMsg(null);
     try {
-      await claimPvpTimeout(matchId);
+      if (isLivePvpMatch(m.settings)) {
+        await applyLiveTimeoutStrike({ match: m, timedOutRole: m.turn_owner });
+      } else {
+        await claimPvpTimeout(m.id);
+      }
       await loadLobbyData();
     } catch (err) {
       setErrorMsg(translateError(err));
@@ -347,15 +380,19 @@ export default function PvpLobbyModal({
     const oppName = myRole === "host" ? m.guest_name || "..." : m.host_name;
     const myScore = myRole === "host" ? m.score_host : m.score_guest;
     const oppScore = myRole === "host" ? m.score_guest : m.score_host;
-    const deadline = formatRemainingDeadline(m.turn_deadline_at, lang);
-    const canClaimOppTimeout = !isMyTurn && deadline.isExpired;
+    const isLive = isLivePvpMatch(m.settings);
+    const deadline = formatRemainingDeadline(m.turn_deadline_at, lang, isLive);
+    const canClaimOppTimeout =
+      !isMyTurn && (isLive ? isLiveClaimBufferPassed(m.turn_deadline_at) : deadline.isExpired);
 
     return (
       <div
         key={m.id}
         className={`rounded-xl border p-3 flex flex-col gap-2.5 transition-all ${
           isMyTurn
-            ? "bg-cyan-950/35 border-cyan-500/60 shadow-[0_0_18px_rgba(6,182,212,0.16)]"
+            ? isLive
+              ? "bg-amber-950/30 border-amber-400/60 shadow-[0_0_18px_rgba(245,158,11,0.18)]"
+              : "bg-cyan-950/35 border-cyan-500/60 shadow-[0_0_18px_rgba(6,182,212,0.16)]"
             : "bg-[#070f21] border-slate-800"
         }`}
       >
@@ -365,16 +402,29 @@ export default function PvpLobbyModal({
               <span className="text-xs sm:text-sm font-black text-white truncate max-w-[150px]">
                 vs. {oppName}
               </span>
+              <span
+                className={`px-1.5 py-0.5 rounded border text-[8px] font-black uppercase tracking-wider ${
+                  isLive
+                    ? "bg-amber-500/20 border-amber-400/60 text-amber-300"
+                    : "bg-slate-800/80 border-slate-700 text-slate-300"
+                }`}
+              >
+                {paceShortBadge(isLive)}
+              </span>
               {renderOpponentPresenceBadge(oppId, m.id)}
             </div>
             <div className="flex items-center gap-2 text-[9px] font-bold text-slate-400 uppercase tracking-wider flex-wrap">
-              <span>
-                {m.settings?.targetScore || 7}P • {m.settings?.deadlineHours || 24}h
-              </span>
+              <span>{m.settings?.targetScore || 7}P</span>
               <span>•</span>
               <span>{m.settings?.profiMode ? t("pvp_rule_profi") : t("pvp_rule_classic")}</span>
               <span>•</span>
-              <span className={deadline.isUrgent ? "text-red-400 font-black" : "text-amber-300"}>
+              <span
+                className={
+                  deadline.isUrgent
+                    ? "text-red-400 font-black animate-pulse"
+                    : "text-amber-300"
+                }
+              >
                 ⏱️ {deadline.label}
               </span>
             </div>
@@ -417,10 +467,16 @@ export default function PvpLobbyModal({
           {canClaimOppTimeout && (
             <button
               disabled={busyActionId === m.id}
-              onClick={() => handleClaimTimeout(m.id)}
+              onClick={() => handleClaimTimeout(m)}
               className="px-3 py-2.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/60 text-amber-300 font-black text-[9px] uppercase tracking-wider transition-all active:scale-95 disabled:opacity-50"
             >
-              {t("pvp_btn_claim_timeout")}
+              {isLive
+                ? lang === "en"
+                  ? "⏱️ Claim Strike"
+                  : lang === "es"
+                  ? "⏱️ Reclamar punto"
+                  : "⏱️ Punkt fordern"
+                : t("pvp_btn_claim_timeout")}
             </button>
           )}
         </div>
@@ -636,52 +692,79 @@ export default function PvpLobbyModal({
                     <h4 className="text-[10px] font-black uppercase tracking-[0.18em] text-purple-400">
                       📨 {t("pvp_section_waiting_guest")} ({waitingGuestMatches.length})
                     </h4>
-                    {waitingGuestMatches.map((m) => (
-                      <div
-                        key={m.id}
-                        className="rounded-xl border border-purple-500/40 bg-purple-950/20 p-3 flex flex-col gap-2.5"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex flex-col">
-                            <span className="text-sm font-black tracking-[0.2em] text-purple-200">
-                              {m.invite_code}
-                            </span>
-                            <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider">
-                              {m.mode === "open" ? t("pvp_mode_open") : t("pvp_mode_friendly")} •{" "}
-                              {m.settings?.targetScore || 7}P • {m.settings?.deadlineHours || 24}h
+                    {waitingGuestMatches.map((m) => {
+                      const isLive = isLivePvpMatch(m.settings);
+                      return (
+                        <div
+                          key={m.id}
+                          className="rounded-xl border border-purple-500/40 bg-purple-950/20 p-3 flex flex-col gap-2.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex flex-col">
+                              <div className="flex items-center gap-2">
+                                <span className="text-sm font-black tracking-[0.2em] text-purple-200">
+                                  {m.invite_code}
+                                </span>
+                                <span
+                                  className={`px-1.5 py-0.5 rounded border text-[8px] font-black uppercase tracking-wider ${
+                                    isLive
+                                      ? "bg-amber-500/20 border-amber-400/60 text-amber-300"
+                                      : "bg-slate-800/80 border-slate-700 text-slate-300"
+                                  }`}
+                                >
+                                  {paceShortBadge(isLive)}
+                                </span>
+                              </div>
+                              <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider mt-0.5">
+                                {m.mode === "open" ? t("pvp_mode_open") : t("pvp_mode_friendly")} •{" "}
+                                {m.settings?.targetScore || 7}P •{" "}
+                                {m.settings?.profiMode
+                                  ? t("pvp_rule_profi")
+                                  : t("pvp_rule_classic")}
+                              </span>
+                            </div>
+                            <span className="text-[8px] font-black uppercase tracking-widest px-2 py-0.5 rounded bg-purple-500/20 border border-purple-400/50 text-purple-200">
+                              {t("pvp_badge_waiting_guest")}
                             </span>
                           </div>
-                          <span className="text-[8px] font-black uppercase tracking-widest px-2 py-0.5 rounded bg-purple-500/20 border border-purple-400/50 text-purple-200">
-                            {t("pvp_badge_waiting_guest")}
-                          </span>
-                        </div>
 
-                        <div className="flex gap-2">
-                          <button
-                            onClick={() => handleShareInvite(m.invite_code)}
-                            className="flex-1 py-2 rounded-lg bg-purple-600 hover:bg-purple-500 text-white font-black text-[10px] uppercase tracking-wider transition-all active:scale-95"
-                          >
-                            📤 {t("pvp_btn_share")}
-                          </button>
-                          <button
-                            onClick={() => handleCopyCode(m.invite_code)}
-                            className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-black text-[10px] uppercase tracking-wider transition-all active:scale-95"
-                          >
-                            {copiedCode === m.invite_code
-                              ? t("pvp_btn_copied")
-                              : t("pvp_btn_copy_code")}
-                          </button>
-                          <button
-                            disabled={busyActionId === m.id}
-                            onClick={() => handleCancelWaiting(m.id)}
-                            className="px-2.5 py-2 rounded-lg bg-red-950/40 hover:bg-red-900/60 border border-red-500/40 text-red-300 font-black text-[10px] uppercase tracking-wider transition-all disabled:opacity-50"
-                            title={t("pvp_btn_cancel_room")}
-                          >
-                            ✕
-                          </button>
+                          <div className="flex gap-2">
+                            <button
+                              onClick={() => onOpenMatch(m)}
+                              className="px-3 py-2 rounded-lg bg-cyan-600/25 hover:bg-cyan-600/40 border border-cyan-400/60 text-cyan-200 font-black text-[10px] uppercase tracking-wider transition-all active:scale-95"
+                            >
+                              {lang === "en"
+                                ? "Court"
+                                : lang === "es"
+                                ? "Pista"
+                                : "Court"}
+                            </button>
+                            <button
+                              onClick={() => handleShareInvite(m.invite_code)}
+                              className="flex-1 py-2 rounded-lg bg-purple-600 hover:bg-purple-500 text-white font-black text-[10px] uppercase tracking-wider transition-all active:scale-95"
+                            >
+                              📤 {t("pvp_btn_share")}
+                            </button>
+                            <button
+                              onClick={() => handleCopyCode(m.invite_code)}
+                              className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-black text-[10px] uppercase tracking-wider transition-all active:scale-95"
+                            >
+                              {copiedCode === m.invite_code
+                                ? t("pvp_btn_copied")
+                                : t("pvp_btn_copy_code")}
+                            </button>
+                            <button
+                              disabled={busyActionId === m.id}
+                              onClick={() => handleCancelWaiting(m.id)}
+                              className="px-2.5 py-2 rounded-lg bg-red-950/40 hover:bg-red-900/60 border border-red-500/40 text-red-300 font-black text-[10px] uppercase tracking-wider transition-all disabled:opacity-50"
+                              title={t("pvp_btn_cancel_room")}
+                            >
+                              ✕
+                            </button>
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
 
@@ -696,244 +779,15 @@ export default function PvpLobbyModal({
                       const myScore = myRole === "host" ? m.score_host : m.score_guest;
                       const oppScore = myRole === "host" ? m.score_guest : m.score_host;
                       const didWin = m.winner_role === myRole;
+                      const isLive = isLivePvpMatch(m.settings);
                       return (
                         <div
                           key={m.id}
                           className="rounded-xl border border-slate-800/80 bg-[#060c1b] px-3 py-2 flex items-center justify-between gap-2"
                         >
                           <div className="flex flex-col min-w-0">
-                            <span className="text-xs font-bold text-slate-200 truncate">
-                              vs. {oppName}
-                            </span>
-                            {m.end_reason && m.end_reason !== "score" && (
-                              <span className="text-[9px] text-slate-500 font-bold uppercase">
-                                {m.end_reason === "timeout"
-                                  ? t("pvp_reason_timeout")
-                                  : t("pvp_reason_forfeit")}
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-xs font-bold text-slate-200 truncate">
+                                vs. {oppName}
                               </span>
-                            )}
-                          </div>
-                          <div className="flex items-center gap-2 shrink-0">
-                            <span className="text-sm font-black text-white">
-                              {myScore} : {oppScore}
-                            </span>
-                            <span
-                              className={`px-2 py-0.5 rounded text-[8px] font-black uppercase tracking-wider border ${
-                                didWin
-                                  ? "bg-emerald-950/60 border-emerald-500/50 text-emerald-300"
-                                  : "bg-red-950/60 border-red-500/50 text-red-300"
-                              }`}
-                            >
-                              {didWin ? t("pvp_result_win") : t("pvp_result_loss")}
-                            </span>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </>
-            )}
-
-            {/* TAB 2: NEUES DUELL ERSTELLEN */}
-            {tab === "create" && (
-              <div className="flex flex-col gap-4">
-                <div className="flex flex-col gap-1.5">
-                  <span className="text-[10px] font-black uppercase tracking-widest text-slate-400">
-                    {t("pvp_create_mode_label")}
-                  </span>
-                  <div className="grid grid-cols-2 gap-2">
-                    {(["friendly", "open"] as const).map((modeOpt) => (
-                      <button
-                        key={modeOpt}
-                        onClick={() => setCreateMode(modeOpt)}
-                        className={`py-3 px-2 rounded-xl border text-[10px] font-black uppercase tracking-wider transition-all ${
-                          createMode === modeOpt
-                            ? "bg-purple-600/25 border-purple-400 text-purple-200"
-                            : "bg-slate-900/70 border-slate-800 text-slate-400 hover:text-white"
-                        }`}
-                      >
-                        {modeOpt === "friendly"
-                          ? `🤝 ${t("pvp_mode_friendly")}`
-                          : `🌍 ${t("pvp_mode_open")}`}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="flex flex-col gap-1.5">
-                  <span className="text-[10px] font-black uppercase tracking-widest text-slate-400">
-                    {t("pvp_create_deadline_label")}
-                  </span>
-                  <div className="grid grid-cols-2 gap-2">
-                    {PVP_DEADLINE_OPTIONS.map((hrs) => (
-                      <button
-                        key={hrs}
-                        onClick={() => setDeadlineHours(hrs)}
-                        className={`py-3 px-2 rounded-xl border text-[10px] font-black uppercase tracking-wider transition-all ${
-                          deadlineHours === hrs
-                            ? "bg-cyan-600/25 border-cyan-400 text-cyan-200"
-                            : "bg-slate-900/70 border-slate-800 text-slate-400 hover:text-white"
-                        }`}
-                      >
-                        ⏱️ {hrs === 1 ? t("pvp_deadline_1h") : t("pvp_deadline_24h")}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="flex flex-col gap-1.5">
-                  <span className="text-[10px] font-black uppercase tracking-widest text-slate-400">
-                    {t("pvp_create_target_label")}
-                  </span>
-                  <div className="grid grid-cols-2 gap-2">
-                    {PVP_TARGET_SCORE_OPTIONS.map((pts) => (
-                      <button
-                        key={pts}
-                        onClick={() => setTargetScore(pts)}
-                        className={`py-3 px-2 rounded-xl border text-[10px] font-black uppercase tracking-wider transition-all ${
-                          targetScore === pts
-                            ? "bg-emerald-600/25 border-emerald-400 text-emerald-200"
-                            : "bg-slate-900/70 border-slate-800 text-slate-400 hover:text-white"
-                        }`}
-                      >
-                        🎾 {pts === 7 ? t("pvp_target_7") : t("pvp_target_10")}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="flex flex-col gap-1.5">
-                  <span className="text-[10px] font-black uppercase tracking-widest text-slate-400">
-                    {t("pvp_create_rules_label")}
-                  </span>
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      onClick={() => setProfiMode((v) => !v)}
-                      className={`py-2.5 px-2 rounded-xl border text-[10px] font-black uppercase tracking-wider transition-all ${
-                        profiMode
-                          ? "bg-fuchsia-600/25 border-fuchsia-400 text-fuchsia-200"
-                          : "bg-slate-900/70 border-slate-700 text-slate-200"
-                      }`}
-                    >
-                      {profiMode ? `🔥 ${t("pvp_rule_profi")}` : `🧭 ${t("pvp_rule_classic")}`}
-                    </button>
-                    <button
-                      onClick={() => setStaminaEnabled((v) => !v)}
-                      className={`py-2.5 px-2 rounded-xl border text-[10px] font-black uppercase tracking-wider transition-all ${
-                        staminaEnabled
-                          ? "bg-emerald-600/20 border-emerald-500/60 text-emerald-200"
-                          : "bg-slate-900/70 border-slate-800 text-slate-400"
-                      }`}
-                    >
-                      ⚡ {staminaEnabled ? t("pvp_rule_stamina_on") : t("pvp_rule_stamina_off")}
-                    </button>
-                  </div>
-                </div>
-
-                <div className="rounded-xl bg-cyan-950/30 border border-cyan-500/30 px-3 py-2.5 text-[10px] text-cyan-200 leading-relaxed">
-                  ⚖️ {t("pvp_equalized_hint")}
-                </div>
-
-                <button
-                  disabled={isCreating || activeCount >= PVP_MAX_ACTIVE_MATCHES}
-                  onClick={handleCreate}
-                  className="w-full py-3.5 rounded-xl bg-gradient-to-r from-purple-600 to-cyan-600 hover:from-purple-500 hover:to-cyan-500 text-white font-black text-xs uppercase tracking-[0.18em] shadow-[0_0_20px_rgba(6,182,212,0.3)] transition-all active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  {isCreating ? t("pvp_creating") : `⚔️ ${t("pvp_btn_create_match")}`}
-                </button>
-              </div>
-            )}
-
-            {/* TAB 3: BEITRETEN & OFFENE DUELLE */}
-            {tab === "join" && (
-              <div className="flex flex-col gap-4">
-                <div className="bg-[#070f21] border border-slate-800 rounded-xl p-3.5 flex flex-col gap-2.5">
-                  <span className="text-[10px] font-black uppercase tracking-widest text-orange-400">
-                    🔑 {t("pvp_join_code_label")}
-                  </span>
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      value={joinCode}
-                      onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
-                      placeholder={t("pvp_join_code_placeholder")}
-                      maxLength={8}
-                      onKeyDown={(e) => e.key === "Enter" && handleJoinCode(joinCode)}
-                      className="flex-1 bg-[#030611] border border-slate-700 focus:border-orange-400 rounded-lg px-3 py-2.5 text-sm font-black uppercase tracking-[0.18em] text-white outline-none"
-                    />
-                    <button
-                      disabled={!joinCode.trim() || isJoining}
-                      onClick={() => handleJoinCode(joinCode)}
-                      className="px-4 py-2.5 rounded-lg bg-gradient-to-r from-orange-600 to-amber-500 hover:from-orange-500 hover:to-amber-400 text-black font-black text-[10px] uppercase tracking-widest transition-all active:scale-95 disabled:opacity-50"
-                    >
-                      {isJoining ? t("pvp_joining") : t("pvp_btn_join_code")}
-                    </button>
-                  </div>
-                </div>
-
-                {/* OFFENE HERAUSFORDERUNGEN */}
-                <div className="flex flex-col gap-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[10px] font-black uppercase tracking-widest text-slate-300">
-                      🌍 {t("pvp_open_pool_title")}
-                    </span>
-                    <div className="flex items-center gap-1">
-                      {(["all", 1, 24] as const).map((f) => (
-                        <button
-                          key={String(f)}
-                          onClick={() => setOpenFilter(f)}
-                          className={`px-2 py-1 rounded-md text-[9px] font-black uppercase border transition-all ${
-                            openFilter === f
-                              ? "bg-cyan-600/30 border-cyan-400 text-cyan-200"
-                              : "bg-slate-900 border-slate-800 text-slate-400 hover:text-white"
-                          }`}
-                        >
-                          {f === "all" ? t("pvp_filter_all") : `${f}h`}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {openMatches.length === 0 ? (
-                    <div className="rounded-xl border border-slate-800 bg-[#060c1b] p-5 text-center text-xs text-slate-400">
-                      {t("pvp_open_pool_empty")}
-                    </div>
-                  ) : (
-                    openMatches.map((m) => (
-                      <div
-                        key={m.id}
-                        className="rounded-xl border border-slate-800 bg-[#070f21] p-3 flex items-center justify-between gap-2"
-                      >
-                        <div className="flex flex-col gap-1 min-w-0">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="text-xs font-black text-white truncate">
-                              {m.host_name}
-                            </span>
-                            {renderOpponentPresenceBadge(m.host_id, m.id)}
-                          </div>
-                          <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider">
-                            {m.settings?.targetScore || 7}P • {m.settings?.deadlineHours || 24}h •{" "}
-                            {m.settings?.profiMode ? t("pvp_rule_profi") : t("pvp_rule_classic")}
-                          </span>
-                        </div>
-
-                        <button
-                          disabled={isJoining}
-                          onClick={() => handleJoinCode(m.invite_code)}
-                          className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-black text-[10px] uppercase tracking-wider transition-all active:scale-95 shrink-0 disabled:opacity-50"
-                        >
-                          {t("pvp_btn_accept_challenge")}
-                        </button>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </div>
-            )}
-          </div>
-        </>
-      )}
-    </motion.div>
-  );
-}
+                              <span className="text-[8px] font-bold
