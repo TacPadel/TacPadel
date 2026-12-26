@@ -4,10 +4,12 @@ import {
   PVP_CRIT_CHANCES,
   PVP_DEADLINE_OPTIONS,
   PVP_INTERCEPT_RELOAD_GRACE_MS,
+  PVP_LIVE_TURN_SEC,
   PVP_MAX_STAMINA,
   PVP_STAMINA_CONFIG,
   PVP_TIMER_CONFIG,
   type PvpDeadlineHours,
+  type PvpPace,
   type PvpShotQuality,
   type PvpTargetScore,
 } from "./pvpBalance";
@@ -21,9 +23,18 @@ export type PvpEndReason = "score" | "forfeit" | "timeout";
 export interface PvpSettings {
   targetScore: PvpTargetScore;
   deadlineHours: PvpDeadlineHours;
+  /** "live" = 45s Shot-Clock mit 2-Strike-System, "daily" = 24h Zug-um-Zug */
+  pace?: PvpPace;
+  /** Zuglimit in Sekunden (45 für Live, 86400 für 24h) */
+  turnLimitSec?: number;
   profiMode: boolean;
   staminaEnabled: boolean;
   equalizedGear: boolean;
+}
+
+export interface PvpTimeoutStrikes {
+  host: number;
+  guest: number;
 }
 
 /**
@@ -42,6 +53,8 @@ export interface PvpCourtState {
   ballZone: string;
   /** Schlagtyp oder "PREPARE_SERVE" */
   ballType: string;
+  /** Zählt abgelaufene Shot-Clocks im Live-Modus (1. Strike = Punktverlust, 2. Strike = Matchverlust) */
+  timeoutStrikes?: PvpTimeoutStrikes;
 }
 
 export interface PvpStaminaState {
@@ -78,6 +91,9 @@ export interface PvpMovePayload {
   interceptStartedAt?: string | null;
   /** Optionales Emote nach Punktabschluss */
   emoteId?: "vamos" | "nice_shot" | "glass_magic" | "gg" | null;
+  /** Markiert einen Punktverlust durch Live-Shot-Clock-Ablauf */
+  isTimeoutStrike?: boolean;
+  timeoutStrikeCount?: number;
   createdAt: string;
 }
 
@@ -120,7 +136,7 @@ export interface PvpStatsRecord {
 }
 
 // ============================================================================
-// 1. KOORDINATEN-SPIEGELUNG (180°-DREHUNG FÜR BEIDE SPIELER VON UNTEN)
+// 1. KOORDINATEN-SPIEGELUNG & PACE-HELFER
 // ============================================================================
 
 const MIRROR_COL_MAP: Record<string, string> = {
@@ -150,6 +166,18 @@ export function getViewerRole(match: PvpMatchRecord, userId: string | null): Pvp
   return null;
 }
 
+export function isLivePvpMatch(settings?: PvpSettings | null): boolean {
+  return settings?.pace === "live";
+}
+
+export function getPvpTurnLimitSec(settings?: PvpSettings | null): number {
+  if (isLivePvpMatch(settings)) {
+    return settings?.turnLimitSec || PVP_LIVE_TURN_SEC;
+  }
+  const hrs = settings?.deadlineHours === 1 ? 1 : 24;
+  return hrs * 3600;
+}
+
 export function getZoneDist(z1: string, z2: string): number {
   if (!z1 || !z2) return 0;
   const cols = ["A", "B", "C", "D", "E"];
@@ -174,6 +202,14 @@ export function generatePvpInviteCode(): string {
 export function computeDeadlineIso(deadlineHours: PvpDeadlineHours): string {
   const safeHours = PVP_DEADLINE_OPTIONS.includes(deadlineHours) ? deadlineHours : 24;
   return new Date(Date.now() + safeHours * 60 * 60 * 1000).toISOString();
+}
+
+export function computeTurnDeadlineIso(settings?: PvpSettings | null): string {
+  if (isLivePvpMatch(settings)) {
+    const sec = settings?.turnLimitSec || PVP_LIVE_TURN_SEC;
+    return new Date(Date.now() + sec * 1000).toISOString();
+  }
+  return computeDeadlineIso(settings?.deadlineHours || 24);
 }
 
 // ============================================================================
@@ -204,7 +240,10 @@ export function getPvpServerInfo(totalPoints: number): {
 }
 
 /** Erstellt die saubere Startaufstellung beider Teams (jeweils in lokaler Sicht) */
-export function buildInitialPointCourtState(totalPoints: number): PvpCourtState {
+export function buildInitialPointCourtState(
+  totalPoints: number,
+  timeoutStrikes?: PvpTimeoutStrikes
+): PvpCourtState {
   const { serverRole, serverSlot, isRightCourt } = getPvpServerInfo(totalPoints);
 
   const serverYou =
@@ -217,6 +256,10 @@ export function buildInitialPointCourtState(totalPoints: number): PvpCourtState 
   const receiverPartner = isRightCourt ? "D1" : "D2";
 
   const ballZone = serverSlot === "you" ? serverYou : serverPartner;
+  const strikes: PvpTimeoutStrikes = {
+    host: timeoutStrikes?.host || 0,
+    guest: timeoutStrikes?.guest || 0,
+  };
 
   if (serverRole === "host") {
     return {
@@ -227,6 +270,7 @@ export function buildInitialPointCourtState(totalPoints: number): PvpCourtState 
       ballOwner: "host",
       ballZone,
       ballType: "PREPARE_SERVE",
+      timeoutStrikes: strikes,
     };
   }
 
@@ -238,6 +282,7 @@ export function buildInitialPointCourtState(totalPoints: number): PvpCourtState 
     ballOwner: "guest",
     ballZone,
     ballType: "PREPARE_SERVE",
+    timeoutStrikes: strikes,
   };
 }
 
@@ -260,6 +305,8 @@ export interface PvpViewerProjection {
   isMyTurn: boolean;
   myScore: number;
   oppScore: number;
+  myStrikes: number;
+  oppStrikes: number;
   myName: string;
   oppName: string;
   myAvatar: string | null;
@@ -317,7 +364,7 @@ export function projectMatchForViewer(
   const ballZone = ballIsMine ? c.ballZone : mirrorZone(c.ballZone);
 
   const last = match.last_move;
-  const hasIncomingFromOpp = Boolean(last && last.actorRole === oppRole);
+  const hasIncomingFromOpp = Boolean(last && last.actorRole === oppRole && !last.isTimeoutStrike);
 
   const mirroredIncomingMove =
     hasIncomingFromOpp && last
@@ -341,12 +388,16 @@ export function projectMatchForViewer(
         }
       : null;
 
+  const strikes = c.timeoutStrikes || { host: 0, guest: 0 };
+
   return {
     myRole,
     oppRole,
     isMyTurn: match.turn_owner === myRole && match.status === "active",
     myScore: myRole === "host" ? match.score_host : match.score_guest,
     oppScore: myRole === "host" ? match.score_guest : match.score_host,
+    myStrikes: myRole === "host" ? strikes.host || 0 : strikes.guest || 0,
+    oppStrikes: myRole === "host" ? strikes.guest || 0 : strikes.host || 0,
     myName: myRole === "host" ? match.host_name : match.guest_name || "Spieler 2",
     oppName: myRole === "host" ? match.guest_name || "Warte auf Gegner..." : match.host_name,
     myAvatar: myRole === "host" ? match.host_avatar : match.guest_avatar,
@@ -552,7 +603,7 @@ export function evaluatePvpShot(input: EvaluatePvpShotInput): EvaluatePvpShotOut
   }
 
   // 2. TAKTISCHE QUALITÄT BESTIMMEN (ungünstige Position = schwache Vorlage statt künstlichem Fehler)
-  let quality: PvpShotQuality = "solid";
+  let quality: Exclude<PvpShotQuality, "error"> = "solid";
   let isCrit = false;
   let isPor3Crit = false;
   let isAwkwardPosition = false;
@@ -677,7 +728,6 @@ export function evaluatePvpShot(input: EvaluatePvpShotInput): EvaluatePvpShotOut
         isCrit = true;
         isPor3Crit = true;
       } else if (vsWobble && Math.random() < 0.35) {
-        // Konter-Smash gegen Vorlage wird zumindest ein scharfer Crit-Smash
         quality = "crit";
         isCrit = true;
       }
@@ -698,7 +748,6 @@ export function evaluatePvpShot(input: EvaluatePvpShotInput): EvaluatePvpShotOut
     ["SMASH", "VIBORA", "BAJADA", "VOLLEY", "BANDEJA"].includes(s) &&
     Math.random() < counterCritBonus
   ) {
-    // Auch ein solider Angriff gegen eine Vorlage kann kritisch bestrafen
     quality = "crit";
     isCrit = true;
   } else if (
@@ -712,7 +761,6 @@ export function evaluatePvpShot(input: EvaluatePvpShotInput): EvaluatePvpShotOut
   }
 
   // 4. FLUGBAHN & SYMBIOSE AUS TIMER + LAUFWEG BERECHNEN
-  // Por-3-Crit fliegt real als "winner" über die 3m-Wand; alle anderen bleiben "playable" & laufbar!
   const outcome: MatchOutcome = isPor3Crit ? "winner" : "playable";
 
   const physicsFlightMs = getMatchFlightDurationMs({
@@ -734,12 +782,10 @@ export function evaluatePvpShot(input: EvaluatePvpShotInput): EvaluatePvpShotOut
     const mult = PVP_TIMER_CONFIG.qualityFlightMultiplier[quality];
     let rawTimer = Math.round(physicsFlightMs * mult) + PVP_TIMER_CONFIG.launchDelayMs;
 
-    // Ungünstige Schlagposition gibt dem Gegner extra Reaktionszeit
     if (isAwkwardPosition) {
       rawTimer = Math.round(rawTimer * 1.12);
     }
 
-    // Härtefall Smash gegen Netzspieler: knapper Timer zwingt zum Lesen des Glas-Rebounds vorne
     if (s === "SMASH" && oppsAtNet && !isAwkwardPosition) {
       rawTimer = Math.round(rawTimer * PVP_TIMER_CONFIG.smashVsNetMultiplier);
     }
@@ -754,7 +800,6 @@ export function evaluatePvpShot(input: EvaluatePvpShotInput): EvaluatePvpShotOut
     );
   }
 
-  // Titel & TurnResult für UI-Feedback (durchlaufender Ball ohne künstliche Sperre)
   let turnResult: TurnResult = "success";
   let title = `✓ ${s}`;
   let message = `${s} auf ${input.targetZone} – dein Gegner muss reagieren!`;
